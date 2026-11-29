@@ -27,3 +27,11 @@ If the push fails after the local commit and tag, fix the cause and push again w
 `git push origin master v<version>`. Do not make a new tag.
 If only the upload failed, run the retry command the script printed. It uses the same zip file.
 Do not rebuild the zip: a new build has a different sha256 than the one in the cask.
+
+## Notes
+
+- Never run the release without the user asking for that exact version. It pushes a tag and a public GitHub release.
+- After a change to the SwiftUI code or to signing, test a signed build first (see "Notes for maintainers" in README.md):
+  the user opens the app and makes a short recording.
+- If `brew upgrade` does not see the new version, run `brew update` first.
+- Background and pitfalls (cask vs formula, sha256, `@State`): README.md, "Notes for maintainers".
