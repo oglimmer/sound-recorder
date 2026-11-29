@@ -11,9 +11,11 @@ Commands:
   build              Run the self-checks, then build and ad-hoc sign "Sound Recorder.app".
                      Needs: Xcode command line tools (full Xcode is not needed).
   release <version>  Release a version, for example: ./oglimmer.sh release 1.1
-                     Needs a clean master that is in sync with origin. It builds, sets the
-                     version in Info.plist and Formula/sound-recorder.rb, commits, tags
-                     v<version> and pushes master and the tag. brew users get it on "brew upgrade".
+                     Needs a clean master that is in sync with origin, and gh (logged in).
+                     It sets the version in Info.plist, builds, zips the app, sets version and
+                     sha256 in Casks/sound-recorder.rb, commits, tags v<version>, pushes master
+                     and the tag, and uploads the zip as a GitHub release.
+                     brew users get it on "brew upgrade".
 EOF
 }
 
@@ -48,15 +50,20 @@ release() {
   [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || { echo "master is not in sync with origin/master" >&2; exit 1; }
   ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "Tag v$v exists already" >&2; exit 1; }
 
-  build
   plutil -replace CFBundleShortVersionString -string "$v" Info.plist
-  sed -i '' "s/tag: \"v[^\"]*\"/tag: \"v$v\"/" Formula/sound-recorder.rb
-  grep -q "tag: \"v$v\"" Formula/sound-recorder.rb || { echo "Could not set the tag in Formula/sound-recorder.rb" >&2; exit 1; }
+  build
+  zip="$(mktemp -d)/Sound-Recorder.zip"
+  ditto -c -k --keepParent "Sound Recorder.app" "$zip"
+  sha="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
+  sed -i '' -e "s/^  version \".*\"/  version \"$v\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" Casks/sound-recorder.rb
+  { grep -q "version \"$v\"" Casks/sound-recorder.rb && grep -q "$sha" Casks/sound-recorder.rb; } || { echo "Could not set version/sha256 in Casks/sound-recorder.rb" >&2; exit 1; }
 
-  # No diff when the files already hold this version (first release).
-  git diff --quiet || git commit -q -m "Release v$v" Info.plist Formula/sound-recorder.rb
+  git commit -q -m "Release v$v" Info.plist Casks/sound-recorder.rb
   git tag "v$v"
   git push -q origin master "v$v"
+  # The cask holds the sha256 of this exact zip, so a retry must upload the same file.
+  gh release create "v$v" "$zip" --title "v$v" --notes "brew upgrade --cask oglimmer/sound-recorder/sound-recorder" ||
+    { echo "Upload failed. Retry with the same zip: gh release create v$v $zip" >&2; exit 1; }
   echo "Released v$v"
 }
 

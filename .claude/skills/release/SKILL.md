@@ -12,11 +12,14 @@ The release logic lives in `./oglimmer.sh release <version>`. Do not do the step
    Show `git log --oneline <last tag>..HEAD` so they can decide.
 3. Make sure the work is committed and pushed to master. The script stops on a dirty tree or when master is not in sync with origin.
 4. Run `./oglimmer.sh release <version>` (no `v` prefix, for example `1.1`).
-   It builds (with self-checks), sets the version in `Info.plist` and `Formula/sound-recorder.rb`,
-   commits "Release v<version>", tags `v<version>` and pushes master and the tag.
+   It sets the version in `Info.plist`, builds (with self-checks), zips the app, sets version and sha256
+   in `Casks/sound-recorder.rb`, commits "Release v<version>", tags `v<version>`, pushes master and the tag,
+   and uploads the zip as a GitHub release with `gh`.
 5. Check the release installs from the tap:
-   `brew update && brew upgrade oglimmer/sound-recorder/sound-recorder` (or `brew install` if not installed yet).
-6. Tell the user to copy the app to /Applications (see `brew info oglimmer/sound-recorder/sound-recorder`).
+   `brew update && brew upgrade --cask oglimmer/sound-recorder/sound-recorder` (or `brew install --cask` if not installed yet).
+6. Tell the user macOS blocks the first start: click "Open Anyway" in System Settings > Privacy & Security.
 
 If the push fails after the local commit and tag, fix the cause and push again with
 `git push origin master v<version>`. Do not make a new tag.
+If only the upload failed, run the retry command the script printed. It uses the same zip file.
+Do not rebuild the zip: a new build has a different sha256 than the one in the cask.

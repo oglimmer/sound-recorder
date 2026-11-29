@@ -14,16 +14,16 @@ The app looks for `catap` in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local
 
 ## Install with Homebrew
 
-This repo is its own Homebrew tap. brew builds the app on your Mac.
+This repo is its own Homebrew tap. The cask installs the app from the GitHub release into /Applications.
 
 ```sh
 brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
-brew install oglimmer/sound-recorder/sound-recorder
+brew install --cask oglimmer/sound-recorder/sound-recorder
 uv tool install catap
-cp -R "$(brew --prefix sound-recorder)/Sound Recorder.app" /Applications/
 ```
 
-After `brew upgrade`, copy the app to /Applications again.
+The app is ad-hoc signed, so macOS blocks the first start after each install or upgrade.
+Click **Open Anyway** in **System Settings > Privacy & Security**.
 
 ## Build and install from source
 
@@ -36,8 +36,8 @@ ditto "Sound Recorder.app" "/Applications/Sound Recorder.app"
 
 ## Release
 
-`./oglimmer.sh release 1.1` builds, sets the version in `Info.plist` and `Formula/sound-recorder.rb`,
-commits, tags `v1.1` and pushes. Run `./oglimmer.sh` for help.
+`./oglimmer.sh release 1.1` sets the version, builds, zips the app, updates `Casks/sound-recorder.rb`,
+commits, tags `v1.1`, pushes and uploads the zip as a GitHub release (needs `gh`). Run `./oglimmer.sh` for help.
 
 ## Use
 
