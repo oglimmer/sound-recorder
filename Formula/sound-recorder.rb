@@ -2,7 +2,7 @@ class SoundRecorder < Formula
   desc "Record an output device or app to WAV (front end for catap)"
   homepage "https://github.com/oglimmer/sound-recorder"
   # Set by "./oglimmer.sh release <version>". No checksum: a file cannot hold the hash of its own commit.
-  url "https://github.com/oglimmer/sound-recorder.git", tag: "v1.0"
+  url "https://github.com/oglimmer/sound-recorder.git", tag: "v1.0.1"
   head "https://github.com/oglimmer/sound-recorder.git", branch: "master"
   depends_on :macos
 
