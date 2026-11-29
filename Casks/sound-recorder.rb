@@ -8,7 +8,7 @@ cask "sound-recorder" do
   desc "Record an output device or app to WAV (front end for catap)"
   homepage "https://github.com/oglimmer/sound-recorder"
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
 
   app "Sound Recorder.app"
 
