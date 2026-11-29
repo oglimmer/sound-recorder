@@ -27,6 +27,10 @@ ditto "Sound Recorder.app" "/Applications/Sound Recorder.app"
 2. Click **Record**. Click **Stop** to finish.
 3. Files go to `~/Music/Sound Recorder/`. **Show in Finder** opens the last one.
 
+With **Trim silence** on (the default), the app cuts the silent parts (below about -50 dB) from the start
+and end of the file after you click Stop. It keeps 0.2 s of padding on each side. A file that is
+silent from start to end stays as it is.
+
 The first time, macOS asks for audio recording permission. If a recording has only silence, enable
 **Sound Recorder** in **System Settings > Privacy & Security > Screen & System Audio Recording**.
 After a rebuild, macOS may ask again because the app is ad-hoc signed.

@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 
-swiftc -Onone Sources/Parse.swift Tests/main.swift -o .parse-check
+swiftc -Onone Sources/Parse.swift Sources/Trim.swift Tests/main.swift -o .parse-check
 ./.parse-check
 rm -f .parse-check
 

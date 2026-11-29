@@ -37,7 +37,7 @@ final class Recorder: ObservableObject {
         apps = parseApps(runCatap(["list-apps", "--all"]))
     }
 
-    func start(source: [String], label: String) {
+    func start(source: [String], label: String, trim: Bool) {
         guard let catapPath else { return }
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
         let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
@@ -56,7 +56,19 @@ final class Recorder: ObservableObject {
             Task { @MainActor in self.log += s }
         }
         p.terminationHandler = { _ in
+            // Runs off the main thread, so trimming does not block the window.
+            var note = ""
+            if trim, FileManager.default.fileExists(atPath: file.path) {
+                do {
+                    if let t = try trimSilence(file) {
+                        note = String(format: "Trimmed silence: %.1f s -> %.1f s\n", t.before, t.after)
+                    }
+                } catch {
+                    note = "Trim failed, kept the untrimmed file: \(error.localizedDescription)\n"
+                }
+            }
             Task { @MainActor in
+                self.log += note
                 pipe.fileHandleForReading.readabilityHandler = nil
                 self.running = nil
                 if FileManager.default.fileExists(atPath: file.path) { self.lastFile = file }
@@ -82,6 +94,7 @@ struct ContentView: View {
     @State private var mode = 0
     @State private var deviceUID = ""
     @State private var app = ""
+    @AppStorage("trimSilence") private var trim = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -120,6 +133,7 @@ struct ContentView: View {
                     }
                 }
                 Spacer()
+                Toggle("Trim silence", isOn: $trim).disabled(r.running != nil)
                 if let f = r.lastFile, r.running == nil {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([f]) }
                 }
@@ -145,9 +159,9 @@ struct ContentView: View {
     private func toggle() {
         if r.running != nil { return r.stop() }
         if mode == 0, let d = r.devices.first(where: { $0.uid == deviceUID }) {
-            r.start(source: ["--device", d.uid], label: d.name)
+            r.start(source: ["--device", d.uid], label: d.name, trim: trim)
         } else if mode == 1 {
-            r.start(source: [app], label: app)
+            r.start(source: [app], label: app, trim: trim)
         }
     }
 }
