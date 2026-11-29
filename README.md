@@ -12,14 +12,32 @@ It is a SwiftUI front end for [catap](https://pypi.org/project/catap/), which us
 
 The app looks for `catap` in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 
-## Build and install
+## Install with Homebrew
+
+This repo is its own Homebrew tap. brew builds the app on your Mac.
 
 ```sh
-./build.sh
+brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
+brew install oglimmer/sound-recorder/sound-recorder
+uv tool install catap
+cp -R "$(brew --prefix sound-recorder)/Sound Recorder.app" /Applications/
+```
+
+After `brew upgrade`, copy the app to /Applications again.
+
+## Build and install from source
+
+```sh
+./oglimmer.sh build
 ditto "Sound Recorder.app" "/Applications/Sound Recorder.app"
 ```
 
-`build.sh` runs the parser self-check, then builds and ad-hoc signs `Sound Recorder.app`.
+`./oglimmer.sh build` runs the self-checks, then builds and ad-hoc signs `Sound Recorder.app`.
+
+## Release
+
+`./oglimmer.sh release 1.1` builds, sets the version in `Info.plist` and `Formula/sound-recorder.rb`,
+commits, tags `v1.1` and pushes. Run `./oglimmer.sh` for help.
 
 ## Use
 

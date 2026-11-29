@@ -1,4 +1,4 @@
-// Self-check for the catap text parsers. Run by build.sh.
+// Self-check for the catap text parsers. Run by ./oglimmer.sh build.
 let devices = parseDevices("""
 FiiO USB DAC-E10 (default output)
   UID: fiio-out
