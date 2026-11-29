@@ -2,14 +2,23 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Sound Recorder</string>
-    <key>CFBundleIdentifier</key><string>local.sound-recorder</string>
-    <key>CFBundleExecutable</key><string>SoundRecorder</string>
-    <key>CFBundleIconFile</key><string>AppIcon</string>
-    <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>1</string>
-    <key>CFBundleShortVersionString</key><string>1.0</string>
-    <key>LSMinimumSystemVersion</key><string>14.2</string>
-    <key>NSAudioCaptureUsageDescription</key><string>Sound Recorder records audio from apps and output devices.</string>
+	<key>CFBundleExecutable</key>
+	<string>SoundRecorder</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>local.sound-recorder</string>
+	<key>CFBundleName</key>
+	<string>Sound Recorder</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.2</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Sound Recorder records audio from apps and output devices.</string>
 </dict>
 </plist>
