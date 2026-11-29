@@ -22,8 +22,7 @@ brew install --cask oglimmer/sound-recorder/sound-recorder
 uv tool install catap
 ```
 
-The app is ad-hoc signed, so macOS blocks the first start after each install or upgrade.
-Click **Open Anyway** in **System Settings > Privacy & Security**.
+The release app is signed with a Developer ID and notarized by Apple.
 
 ## Build and install from source
 
@@ -37,7 +36,14 @@ ditto "Sound Recorder.app" "/Applications/Sound Recorder.app"
 ## Release
 
 `./oglimmer.sh release 1.1` sets the version, builds, zips the app, updates `Casks/sound-recorder.rb`,
-commits, tags `v1.1`, pushes and uploads the zip as a GitHub release (needs `gh`). Run `./oglimmer.sh` for help.
+signs it with the Developer ID, notarizes it, commits, tags `v1.1`, pushes and uploads the zip as a
+GitHub release. It needs `gh`, the Developer ID certificate in the keychain and a saved notary login:
+
+```sh
+xcrun notarytool store-credentials notary --apple-id <apple id> --team-id SBFZ9G94BG
+```
+
+It asks for an app-specific password (make one at account.apple.com). Run `./oglimmer.sh` for help.
 
 ## Use
 

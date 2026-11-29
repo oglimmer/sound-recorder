@@ -12,12 +12,16 @@ The release logic lives in `./oglimmer.sh release <version>`. Do not do the step
    Show `git log --oneline <last tag>..HEAD` so they can decide.
 3. Make sure the work is committed and pushed to master. The script stops on a dirty tree or when master is not in sync with origin.
 4. Run `./oglimmer.sh release <version>` (no `v` prefix, for example `1.1`).
-   It sets the version in `Info.plist`, builds (with self-checks), zips the app, sets version and sha256
+   It sets the version in `Info.plist`, builds (with self-checks), signs with Developer ID,
+   notarizes (takes a few minutes) and staples the app, zips it, sets version and sha256
    in `Casks/sound-recorder.rb`, commits "Release v<version>", tags `v<version>`, pushes master and the tag,
    and uploads the zip as a GitHub release with `gh`.
 5. Check the release installs from the tap:
    `brew update && brew upgrade --cask oglimmer/sound-recorder/sound-recorder` (or `brew install --cask` if not installed yet).
-6. Tell the user macOS blocks the first start: click "Open Anyway" in System Settings > Privacy & Security.
+6. Check macOS accepts it: `spctl -a -vv "/Applications/Sound Recorder.app"` must say "accepted" and "Notarized Developer ID".
+
+If the script stops with "No notary login", the user must run once (it asks for an app-specific password):
+`! xcrun notarytool store-credentials notary --apple-id <apple id> --team-id SBFZ9G94BG`
 
 If the push fails after the local commit and tag, fix the cause and push again with
 `git push origin master v<version>`. Do not make a new tag.

@@ -3,6 +3,10 @@
 set -eu
 cd "$(dirname "$0")"
 
+# Used by "release". The notary profile is saved once with: xcrun notarytool store-credentials notary
+SIGN_ID="Developer ID Application: Oliver Zimpasser (SBFZ9G94BG)"
+NOTARY_PROFILE="notary"
+
 usage() {
   cat <<'EOF'
 Usage: ./oglimmer.sh <command>
@@ -11,8 +15,10 @@ Commands:
   build              Run the self-checks, then build and ad-hoc sign "Sound Recorder.app".
                      Needs: Xcode command line tools (full Xcode is not needed).
   release <version>  Release a version, for example: ./oglimmer.sh release 1.1
-                     Needs a clean master that is in sync with origin, and gh (logged in).
-                     It sets the version in Info.plist, builds, zips the app, sets version and
+                     Needs a clean master that is in sync with origin, gh (logged in), the
+                     Developer ID certificate and the "notary" notarytool profile.
+                     It sets the version in Info.plist, builds, signs with Developer ID,
+                     notarizes and staples the app, zips it, sets version and
                      sha256 in Casks/sound-recorder.rb, commits, tags v<version>, pushes master
                      and the tag, and uploads the zip as a GitHub release.
                      brew users get it on "brew upgrade".
@@ -49,11 +55,26 @@ release() {
   git fetch -q origin master --tags
   [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || { echo "master is not in sync with origin/master" >&2; exit 1; }
   ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || { echo "Tag v$v exists already" >&2; exit 1; }
+  security find-identity -v -p codesigning | grep -qF "$SIGN_ID" || { echo "Certificate not found: $SIGN_ID" >&2; exit 1; }
+  xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null ||
+    { echo "No notary login. Run once: xcrun notarytool store-credentials $NOTARY_PROFILE" >&2; exit 1; }
 
   plutil -replace CFBundleShortVersionString -string "$v" Info.plist
   build
+  app="Sound Recorder.app"
+  # Hardened runtime (--options runtime) and a secure timestamp are required for notarization.
+  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$app"
   zip="$(mktemp -d)/Sound-Recorder.zip"
-  ditto -c -k --keepParent "Sound Recorder.app" "$zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  out="$(xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait)"
+  echo "$out"
+  echo "$out" | grep -q "status: Accepted" ||
+    { echo "Notarization failed. Show why: xcrun notarytool log <id> --keychain-profile $NOTARY_PROFILE" >&2; exit 1; }
+  # Staple the ticket into the app so the first start works offline, then zip the stapled app.
+  xcrun stapler staple "$app"
+  spctl -a -vv "$app"
+  rm "$zip"
+  ditto -c -k --keepParent "$app" "$zip"
   sha="$(shasum -a 256 "$zip" | cut -d' ' -f1)"
   sed -i '' -e "s/^  version \".*\"/  version \"$v\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" Casks/sound-recorder.rb
   { grep -q "version \"$v\"" Casks/sound-recorder.rb && grep -q "$sha" Casks/sound-recorder.rb; } || { echo "Could not set version/sha256 in Casks/sound-recorder.rb" >&2; exit 1; }

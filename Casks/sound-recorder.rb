@@ -13,9 +13,6 @@ cask "sound-recorder" do
   app "Sound Recorder.app"
 
   caveats <<~EOS
-    The app is ad-hoc signed, so macOS blocks the first start after each install or upgrade.
-    Click "Open Anyway" in System Settings > Privacy & Security.
-
     Install catap (the app needs it):
       uv tool install catap
   EOS
