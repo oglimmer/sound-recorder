@@ -11,7 +11,7 @@ app="Sound Recorder.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/"
-# 1x and 2x (Retina) sizes from Icon.png. shortcut: Icon.png is 619px, so 512@2x (1024px) is upscaled; swap in a 1024px source for full sharpness.
+# 1x and 2x (Retina) sizes from Icon.png. shortcut: Icon.png is 560px, so 512@2x (1024px) is upscaled; swap in a 1024px source for full sharpness.
 iconset="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$iconset" "$app/Contents/Resources"
 for s in 16 32 128 256 512; do
