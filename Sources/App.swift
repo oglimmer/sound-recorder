@@ -31,6 +31,10 @@ final class Recorder: ObservableObject {
     @Published var started = Date()
     @Published var log = ""
     @Published var lastFile: URL?
+    // UI selection lives here, not in @State: @State is a macro whose plugin ships only with full Xcode, not the Command Line Tools (brew builds).
+    @Published var mode = 0
+    @Published var deviceUID = ""
+    @Published var app = ""
 
     func refresh() {
         devices = parseDevices(runCatap(["list-devices"]))
@@ -91,9 +95,6 @@ final class Recorder: ObservableObject {
 
 struct ContentView: View {
     @StateObject private var r = Recorder()
-    @State private var mode = 0
-    @State private var deviceUID = ""
-    @State private var app = ""
     @AppStorage("trimSilence") private var trim = true
 
     var body: some View {
@@ -101,19 +102,19 @@ struct ContentView: View {
             if catapPath == nil {
                 Text("catap not found. Run: uv tool install catap").foregroundStyle(.red)
             }
-            Picker("Record", selection: $mode) {
+            Picker("Record", selection: $r.mode) {
                 Text("Output device").tag(0)
                 Text("App").tag(1)
             }
             .pickerStyle(.segmented)
 
             HStack {
-                if mode == 0 {
-                    Picker("Device", selection: $deviceUID) {
+                if r.mode == 0 {
+                    Picker("Device", selection: $r.deviceUID) {
                         ForEach(r.devices, id: \.uid) { Text($0.name).tag($0.uid) }
                     }
                 } else {
-                    Picker("App", selection: $app) {
+                    Picker("App", selection: $r.app) {
                         ForEach(r.apps, id: \.self) { Text($0).tag($0) }
                     }
                 }
@@ -124,7 +125,7 @@ struct ContentView: View {
             HStack {
                 Button(r.running == nil ? "Record" : "Stop", action: toggle)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(r.running == nil && (mode == 0 ? deviceUID.isEmpty : app.isEmpty))
+                    .disabled(r.running == nil && (r.mode == 0 ? r.deviceUID.isEmpty : r.app.isEmpty))
                 if r.running != nil {
                     TimelineView(.periodic(from: r.started, by: 1)) { ctx in
                         Text(Duration.seconds(ctx.date.timeIntervalSince(r.started))
@@ -152,16 +153,16 @@ struct ContentView: View {
 
     private func refresh() {
         r.refresh()
-        if !r.devices.contains(where: { $0.uid == deviceUID }) { deviceUID = r.devices.first?.uid ?? "" }
-        if !r.apps.contains(app) { app = r.apps.first ?? "" }
+        if !r.devices.contains(where: { $0.uid == r.deviceUID }) { r.deviceUID = r.devices.first?.uid ?? "" }
+        if !r.apps.contains(r.app) { r.app = r.apps.first ?? "" }
     }
 
     private func toggle() {
         if r.running != nil { return r.stop() }
-        if mode == 0, let d = r.devices.first(where: { $0.uid == deviceUID }) {
+        if r.mode == 0, let d = r.devices.first(where: { $0.uid == r.deviceUID }) {
             r.start(source: ["--device", d.uid], label: d.name, trim: trim)
-        } else if mode == 1 {
-            r.start(source: [app], label: app, trim: trim)
+        } else if r.mode == 1 {
+            r.start(source: [r.app], label: r.app, trim: trim)
         }
     }
 }

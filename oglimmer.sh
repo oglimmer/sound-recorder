@@ -9,7 +9,7 @@ Usage: ./oglimmer.sh <command>
 
 Commands:
   build              Run the self-checks, then build and ad-hoc sign "Sound Recorder.app".
-                     Needs: Xcode command line tools.
+                     Needs: Xcode command line tools (full Xcode is not needed).
   release <version>  Release a version, for example: ./oglimmer.sh release 1.1
                      Needs a clean master that is in sync with origin. It builds, sets the
                      version in Info.plist and Formula/sound-recorder.rb, commits, tags
@@ -34,8 +34,7 @@ build() {
     sips -z $((s*2)) $((s*2)) Icon.png --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
   done
   iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-  # -disable-sandbox: SwiftUI macros (@State) run a helper that cannot start inside the brew build sandbox.
-  swiftc -O -disable-sandbox -parse-as-library Sources/*.swift -o "$app/Contents/MacOS/SoundRecorder"
+  swiftc -O -parse-as-library Sources/*.swift -o "$app/Contents/MacOS/SoundRecorder"
   codesign --force --sign - "$app"
   echo "Built $app"
 }
