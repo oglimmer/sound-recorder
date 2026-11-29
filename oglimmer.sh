@@ -34,7 +34,8 @@ build() {
     sips -z $((s*2)) $((s*2)) Icon.png --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
   done
   iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
-  swiftc -O -parse-as-library Sources/*.swift -o "$app/Contents/MacOS/SoundRecorder"
+  # -disable-sandbox: SwiftUI macros (@State) run a helper that cannot start inside the brew build sandbox.
+  swiftc -O -disable-sandbox -parse-as-library Sources/*.swift -o "$app/Contents/MacOS/SoundRecorder"
   codesign --force --sign - "$app"
   echo "Built $app"
 }
