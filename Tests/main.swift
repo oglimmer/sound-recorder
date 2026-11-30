@@ -142,3 +142,14 @@ print("log checks ok")
 
 assert(parseWordList("# header\nClaude\n\n  Widget Team  \nAcme # comment\nClaude\n") == ["Claude", "Widget Team", "Acme"])
 print("word list checks ok")
+
+assert(parseClaudeStatus("""
+{
+  "loggedIn": true,
+  "authMethod": "claude.ai",
+  "email": "a@b.c",
+  "subscriptionType": "max"
+}
+""") == ClaudeStatus(loggedIn: true, email: "a@b.c", subscriptionType: "max"))
+assert(parseClaudeStatus("{\"loggedIn\": false}") == ClaudeStatus(loggedIn: false))
+assert(parseClaudeStatus("error: unknown command") == nil)

@@ -78,9 +78,8 @@ final class Recorder: ObservableObject {
     @Published var lastTranscript: URL?
     /// What went wrong last, shown in red in the record bar. nil = no problem.
     @Published var problem: String?
-    @Published var showLog = UserDefaults.standard.bool(forKey: "showLog") {
-        didSet { UserDefaults.standard.set(showLog, forKey: "showLog") }
-    }
+    /// Set to true to open the log window (ContentView opens it and resets this).
+    @Published var showLog = false
     /// What is being recorded, for the status line.
     @Published var recordingLabel = ""
     // UI selection lives here, not in @State: @State is a macro whose plugin ships only with full Xcode, not the Command Line Tools (brew builds).
@@ -92,8 +91,11 @@ final class Recorder: ObservableObject {
     @Published var deviceUID = ""
     @Published var app = ""
     @Published var micUID = ""
-    /// Number of words in words.txt.
-    @Published var wordCount = 0
+    /// Claude Code version and login, for Settings and the fix toggle. nil = not checked yet or unknown.
+    @Published var claudeVersion = ""
+    @Published var claudeStatus: ClaudeStatus?
+    /// Installed, and not known to be logged out.
+    var claudeReady: Bool { claudePath != nil && claudeStatus?.loggedIn != false }
 
     func refresh() {
         let list = runCatap(["list-devices"])
@@ -101,11 +103,21 @@ final class Recorder: ObservableObject {
         mics = parseDevices(list, kind: "input")
         apps = parseApps(runCatap(["list-apps", "--all"]))
         refreshModels()
+        refreshClaude()
+    }
+
+    /// Asks claude for its version and login (a few 100 ms, so off the main thread).
+    func refreshClaude() {
+        guard claudePath != nil else { return }
+        Task.detached {
+            let version = runTool(claudePath, ["--version"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let status = parseClaudeStatus(runTool(claudePath, ["auth", "status"]))
+            await MainActor.run { self.claudeVersion = version; self.claudeStatus = status }
+        }
     }
 
     /// Asks sr-transcribe which model it uses and where it is stored (about 1 s, so off the main thread).
     func refreshModels() {
-        wordCount = parseWordList((try? String(contentsOf: wordsFile, encoding: .utf8)) ?? "").count
         guard transcribePath != nil else { return }
         Task.detached {
             let models = parseModelInfo(runTool(transcribePath, ["--info"]))
@@ -308,7 +320,8 @@ final class Recorder: ObservableObject {
 }
 
 struct ContentView: View {
-    @StateObject private var r = Recorder()
+    @ObservedObject var r: Recorder
+    @Environment(\.openWindow) private var openWindow
     @AppStorage("trimSilence") private var trim = true
     @AppStorage("transcribe") private var transcribe = true
     @AppStorage("fixWithClaude") private var fixWithClaude = true
@@ -330,15 +343,6 @@ struct ContentView: View {
                 }
                 sourceSection
                 afterSection
-                Section {
-                    DisclosureGroup("Log", isExpanded: $r.showLog) {
-                        Text(r.log.isEmpty ? "Nothing yet." : r.log)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
@@ -349,6 +353,9 @@ struct ContentView: View {
         }
         .frame(width: 480)
         .onAppear(perform: refresh)
+        .onChange(of: r.showLog) { _, show in
+            if show { openWindow(id: "log"); r.showLog = false }
+        }
         .onChange(of: r.models) { _, models in
             if !models.contains(where: { $0.id == modelID }) { modelID = models.first?.id ?? "" }
         }
@@ -408,45 +415,18 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .textSelection(.enabled)
             } else if transcribe {
-                let model = r.models.first { $0.id == modelID } ?? r.models.first
-                Picker("Model", selection: $modelID) {
-                    if r.models.isEmpty { Text("Loading…").tag(modelID) }
-                    ForEach(r.models, id: \.id) { Text($0.name).tag($0.id) }
-                }
-                if let model {
-                    HStack(alignment: .firstTextBaseline) {
-                        Text(model.downloaded
-                             ? "\(ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)) in \(tildePath(model.path))"
-                             : "Downloads on first use (about 2.5 GB) to \(tildePath(model.path))")
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(model.id)
-                        Spacer()
-                        if model.downloaded {
-                            Button("Show in Finder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.path)])
-                            }
-                            .buttonStyle(.link)
-                        }
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                }
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Word list: \(r.wordCount) \(r.wordCount == 1 ? "word" : "words") for names and terms")
-                    Spacer()
-                    Button("Edit", action: openWordList).buttonStyle(.link)
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .help(tildePath(wordsFile.path))
-                Toggle("Fix names and terms with Claude", isOn: $fixWithClaude)
-                    .disabled(claudePath == nil)
+                Toggle("Fix names and terms with Claude", isOn: r.claudeReady ? $fixWithClaude : .constant(false))
+                    .disabled(!r.claudeReady)
                     .help("Claude finds misheard names and terms, fixes only those places, and adds new words to the word list. The transcript text goes to Claude.")
                 if claudePath == nil {
                     Text("Claude Code is not installed, so this is off.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                } else if !r.claudeReady {
+                    Text("Claude Code is not logged in, so this is off. In Terminal, run: claude, then /login")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
                 }
                 Toggle("Move the audio to the Trash after the transcript", isOn: $trashAudio)
                     .help("Keeps only the transcript. Only if the transcript was written.")
@@ -493,7 +473,7 @@ struct ContentView: View {
                 return
             }
             r.start(source: source, label: label, trim: trim, transcribe: transcribe,
-                    fix: fixWithClaude, trashAudio: trashAudio, micUID: mic)
+                    fix: fixWithClaude && r.claudeReady, trashAudio: trashAudio, micUID: mic)
         }
     }
 }
@@ -583,11 +563,106 @@ struct RecordBar: View {
 
 @main
 struct SoundRecorderApp: App {
+    @StateObject private var r = Recorder()
+
     var body: some Scene {
-        WindowGroup("Sound Recorder") { ContentView() }
+        WindowGroup("Sound Recorder") { ContentView(r: r) }
             .windowResizability(.contentSize)
-            .commands { HelpCommands() }
+            .commands {
+                HelpCommands()
+                AppCommands()
+            }
+        Window("Log", id: "log") { LogView(r: r) }
+        Settings { SettingsView(r: r) }
         Window("How Sound Recorder Works", id: "help") { HelpView() }
             .windowResizability(.contentSize)
+    }
+}
+
+struct LogView: View {
+    @ObservedObject var r: Recorder
+
+    var body: some View {
+        ScrollView {
+            Text(r.log.isEmpty ? "Nothing yet." : r.log)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+        }
+        .frame(minWidth: 400, minHeight: 300)
+    }
+}
+
+/// Log window and word list, in the menu bar instead of the main window.
+struct AppCommands: Commands {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(after: .newItem) {
+            Button("Edit Word List…", action: openWordList)
+        }
+        CommandGroup(before: .windowList) {
+            Button("Log") { openWindow(id: "log") }
+                .keyboardShortcut("l", modifiers: .command)
+        }
+    }
+}
+
+/// Opened with Sound Recorder > Settings (⌘,).
+struct SettingsView: View {
+    @ObservedObject var r: Recorder
+    @AppStorage("modelID") private var modelID = ""
+
+    var body: some View {
+        Form {
+            Section("Transcript") {
+                let model = r.models.first { $0.id == modelID } ?? r.models.first
+                Picker("Model", selection: $modelID) {
+                    if r.models.isEmpty { Text("Loading…").tag(modelID) }
+                    ForEach(r.models, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                if let model {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(model.downloaded
+                             ? "\(ByteCountFormatter.string(fromByteCount: model.bytes, countStyle: .file)) in \(tildePath(model.path))"
+                             : "Downloads on first use (about 2.5 GB) to \(tildePath(model.path))")
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .help(model.id)
+                        Spacer()
+                        if model.downloaded {
+                            Button("Show in Finder") {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.path)])
+                            }
+                            .buttonStyle(.link)
+                        }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                Button("Edit Word List…", action: openWordList)
+            }
+            Section("Claude Code") {
+                if let claudePath {
+                    LabeledContent("Path", value: tildePath(claudePath))
+                    LabeledContent("Version", value: r.claudeVersion.isEmpty ? "…" : r.claudeVersion)
+                    if let s = r.claudeStatus {
+                        LabeledContent("Logged in", value: s.loggedIn ? "Yes" : "No. In Terminal, run: claude, then /login")
+                        if let email = s.email { LabeledContent("Account", value: email) }
+                        if let plan = s.subscriptionType { LabeledContent("Plan", value: plan) }
+                    } else {
+                        LabeledContent("Logged in", value: r.claudeVersion.isEmpty ? "…" : "Unknown")
+                    }
+                    Button("Check Again", action: r.refreshClaude)
+                } else {
+                    Text("Not installed. Without it, names and terms are not fixed. Get it at claude.com/claude-code")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480)
+        .fixedSize()
     }
 }

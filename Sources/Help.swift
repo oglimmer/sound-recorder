@@ -28,7 +28,7 @@ struct HelpView: View {
                 }
 
                 step("list.bullet", "4. Word list") {
-                    para("The word list holds names of products, teams, bots and internal terms, one per line. The speech model gets them as hints, so it spells them right. Click Edit in the app to change it.")
+                    para("The word list holds names of products, teams, bots and internal terms, one per line. The speech model gets them as hints, so it spells them right. To change it, choose File > Edit Word List.")
                     path(wordsFile.path)
                 }
 
@@ -53,7 +53,7 @@ struct HelpView: View {
                 step("exclamationmark.triangle", "If something goes wrong") {
                     para("A recording with only silence: allow Sound Recorder in System Settings > Privacy & Security > Screen & System Audio Recording, then restart the app.")
                     para("No voice from the microphone: allow Sound Recorder in System Settings > Privacy & Security > Microphone.")
-                    para("Any other problem shows in red at the bottom of the window. Open Log for the details.")
+                    para("Any other problem shows in red at the bottom of the window. Choose Window > Log for the details.")
                 }
             }
             .padding(24)

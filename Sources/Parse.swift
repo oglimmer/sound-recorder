@@ -74,3 +74,15 @@ func parseWordList(_ text: String) -> [String] {
         return w.isEmpty || !seen.insert(w).inserted ? nil : w
     }
 }
+
+/// From `claude auth status` (pretty-printed JSON). nil = not JSON (old claude or an error).
+struct ClaudeStatus: Decodable, Equatable {
+    let loggedIn: Bool
+    var email: String?
+    var subscriptionType: String?
+}
+
+func parseClaudeStatus(_ text: String) -> ClaudeStatus? {
+    guard let start = text.firstIndex(of: "{") else { return nil }
+    return try? JSONDecoder().decode(ClaudeStatus.self, from: Data(text[start...].utf8))
+}
