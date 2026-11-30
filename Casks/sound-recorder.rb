@@ -1,7 +1,7 @@
 cask "sound-recorder" do
   # version and sha256 are set by "./oglimmer.sh release <version>".
-  version "1.0.3"
-  sha256 "660595c0c6dba89f0210ef193abcd07944a4c14438c4bc10c8b8b228d0d15665"
+  version "1.1"
+  sha256 "5a8fb07f3d34152eea35872e7f3124bbfad2b85c521a93a9b3481f1a39544034"
 
   url "https://github.com/oglimmer/sound-recorder/releases/download/v#{version}/Sound-Recorder.zip"
   name "Sound Recorder"
