@@ -14,6 +14,8 @@ Usage: ./oglimmer.sh <command>
 Commands:
   build              Run the self-checks, then build and ad-hoc sign "Sound Recorder.app".
                      Needs: Xcode command line tools (full Xcode is not needed).
+  install            Run "build", then copy the app to /Applications (replaces the old one).
+                     It also installs the transcription helper sr-transcribe (needs uv).
   release <version>  Release a version, for example: ./oglimmer.sh release 1.1
                      Needs a clean master that is in sync with origin, gh (logged in), the
                      Developer ID certificate and the "notary" notarytool profile.
@@ -90,6 +92,14 @@ release() {
 
 case "${1:-}" in
   build) build ;;
+  install)
+    build
+    # rm first: ditto merges, so files from an old version would stay in the bundle.
+    rm -rf "/Applications/Sound Recorder.app"
+    ditto "Sound Recorder.app" "/Applications/Sound Recorder.app"
+    echo "Installed /Applications/Sound Recorder.app"
+    # --force: reinstall, so changes in ./transcribe get in too.
+    uv tool install --force ./transcribe ;;
   release) shift; release "$@" ;;
   *) usage ;;
 esac

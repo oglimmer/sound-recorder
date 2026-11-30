@@ -27,9 +27,10 @@ The release app is signed with a Developer ID and notarized by Apple.
 ## Build and install from source
 
 ```sh
-./oglimmer.sh build
-ditto "Sound Recorder.app" "/Applications/Sound Recorder.app"
+./oglimmer.sh install
 ```
+
+`install` builds, copies the app to /Applications and installs the transcription helper `sr-transcribe`.
 
 `./oglimmer.sh build` runs the self-checks, then builds and ad-hoc signs `Sound Recorder.app`.
 
