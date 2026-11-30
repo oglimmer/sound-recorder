@@ -20,5 +20,7 @@
 	<string>14.2</string>
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>Sound Recorder records audio from apps and output devices.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sound Recorder records your microphone too, if you pick one.</string>
 </dict>
 </plist>

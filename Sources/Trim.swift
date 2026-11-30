@@ -8,9 +8,9 @@ func trimBounds(frames: Int, pad: Int, isLoud: (Int) -> Bool) -> Range<Int>? {
 }
 
 /// Cuts silence (below about -50 dB) from both ends of the file, in place.
-/// Returns the length in seconds before and after, or nil if nothing was cut.
+/// Returns the length in seconds before and after, and how much was cut from the start; nil if nothing was cut.
 // shortcut: reads the whole file into memory (~1.3 GB per hour of stereo), stream it in chunks if recordings get that long.
-func trimSilence(_ url: URL, threshold: Float = 0.003, padSeconds: Double = 0.2) throws -> (before: Double, after: Double)? {
+func trimSilence(_ url: URL, threshold: Float = 0.003, padSeconds: Double = 0.2) throws -> (before: Double, after: Double, start: Double)? {
     let input = try AVAudioFile(forReading: url)
     let format = input.processingFormat
     guard input.length > 0,
@@ -40,5 +40,5 @@ func trimSilence(_ url: URL, threshold: Float = 0.003, padSeconds: Double = 0.2)
         try output.write(from: slice)
     } // output is closed here
     _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
-    return (Double(frames) / rate, Double(keep.count) / rate)
+    return (Double(frames) / rate, Double(keep.count) / rate, Double(keep.lowerBound) / rate)
 }

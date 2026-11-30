@@ -1,0 +1,10 @@
+[project]
+name = "sr-bench"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "jiwer>=4.0.0",
+    "mlx-audio>=0.6.8",
+    "parakeet-mlx>=0.8.0",
+    "soundfile>=0.14.0",
+]

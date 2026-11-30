@@ -55,6 +55,56 @@ With **Trim silence** on (the default), the app cuts the silent parts (below abo
 and end of the file after you click Stop. It keeps 0.2 s of padding on each side. A file that is
 silent from start to end stays as it is.
 
+### Your microphone too (optional)
+
+Pick a device in **Microphone** to record your own voice as well, for example in a
+Zoom or Google Meet call. The microphone is shared: the call app keeps working. Use headphones,
+or the microphone also picks up the others. The first time, macOS asks for microphone permission.
+
+The app then keeps two tracks in `<name>.tracks/` (`others.wav` from catap, `mic.wav` from the
+microphone) and mixes them into `<name>.wav` after Stop. The microphone starts when catap reports
+"Recording...", so both tracks line up to within a few milliseconds.
+
+### Transcription (optional)
+
+With **Write a transcript** on, the app writes a text transcript next to the recording
+(`<name>.txt`) after you click Stop. **Open Transcript** opens it. It runs on this Mac with
+Qwen3-ASR 1.7B (Apple Silicon only, about 6 GB memory, about 1/25 of the recording length).
+The model detects the language. The first time, it downloads the model (about 2.5 GB); after that it
+runs offline.
+
+The transcript shows who talked, in time order: `[01:23] Speaker 2: ...`. A local speaker model
+(Nemotron 3 Diarization, up to 8 speakers, downloads once, about 200 MB) tells the voices apart.
+With a microphone track, your own voice is `Me: ...` and only the others are split. With
+**Fix names and terms with Claude** on, Claude puts in real names where the talk makes them clear
+("Hi, Robin" and then that voice answers); other labels stay "Speaker N". A 22 min meeting took
+about 80 s, plus 20 s for Claude, with about 6.5 GB peak memory.
+
+Limits: when two people talk at the same time, the words go to one of them. One person can show up
+as two speakers (for example after a bad connection). More than 8 voices do not fit.
+
+**Word list.** `~/Music/Sound Recorder/words.txt` holds names, product and team names and acronyms,
+one per line. The speech model gets them as hints, so it spells them right. **Edit** opens it.
+
+**Fix names and terms with Claude** (needs [Claude Code](https://claude.com/claude-code), logged in):
+after the transcript, `claude -p` (Opus, no tools) finds misheard names and terms. It changes only
+those places and lists each change in the log. It adds new terms to the word list, with strict rules: only company terms it is
+sure of, no people's names, no well-known words, and at most 5 per meeting. The transcript
+text goes to Anthropic; the audio stays on this Mac. If it fails, the transcript stays as it is.
+Why: `docs/decisions/0005-*.md`.
+
+**Move the audio to the Trash after the transcript** keeps only `<name>.txt`. The audio (`<name>.wav`
+and `<name>.tracks/`) goes to the Trash only if the transcript was written, so you can still get it back.
+
+Install the helper once from a clone of this repo:
+
+```sh
+uv tool install ./transcribe
+```
+
+The app looks for `sr-transcribe` in the same places as `catap`. Without it, the toggle is off.
+Why this model: `docs/decisions/` and the model test in `bench/`.
+
 The first time, macOS asks for audio recording permission. If a recording has only silence, enable
 **Sound Recorder** in **System Settings > Privacy & Security > Screen & System Audio Recording**.
 A local build (`./oglimmer.sh build`) is ad-hoc signed, so macOS may ask again after each rebuild.

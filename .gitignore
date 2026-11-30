@@ -1,1 +1,7 @@
 Sound Recorder.app/
+
+# Transcription bench: env, model output and your recordings stay local
+bench/.venv/
+bench/out/
+bench/samples/
+__pycache__/

@@ -26,7 +26,7 @@ EOF
 }
 
 build() {
-  swiftc -Onone Sources/Parse.swift Sources/Trim.swift Tests/main.swift -o .parse-check
+  swiftc -Onone Sources/Parse.swift Sources/Trim.swift Sources/Mix.swift Tests/main.swift -o .parse-check
   ./.parse-check
   rm -f .parse-check
 
@@ -63,7 +63,7 @@ release() {
   build
   app="Sound Recorder.app"
   # Hardened runtime (--options runtime) and a secure timestamp are required for notarization.
-  codesign --force --options runtime --timestamp --sign "$SIGN_ID" "$app"
+  codesign --force --options runtime --timestamp --entitlements entitlements.plist --sign "$SIGN_ID" "$app"
   zip="$(mktemp -d)/Sound-Recorder.zip"
   ditto -c -k --keepParent "$app" "$zip"
   out="$(xcrun notarytool submit "$zip" --keychain-profile "$NOTARY_PROFILE" --wait)"

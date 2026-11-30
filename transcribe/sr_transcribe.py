@@ -1,0 +1,390 @@
+"""Transcribe a WAV file with Qwen3-ASR 1.7B and write the text next to it.
+
+Usage: sr-transcribe <file.wav> [--language English] [--words words.txt] [--claude /path/to/claude]
+       sr-transcribe <file.txt> --claude /path/to/claude   (only fix names and terms in a transcript)
+       sr-transcribe --info   (prints the model and where it is stored, as JSON)
+
+Writes <file>.txt. Prints short status lines for the Sound Recorder log. A line that starts
+with "Problem: " is a problem that did not stop the run; the app shows it in red.
+
+--words: a word list (names, product and team names, acronyms), one per line. The speech model
+gets them as hot words, so it spells them right. With --claude, Claude adds new words to it.
+--claude: after the transcript, Claude finds misheard names and terms and fixes only those places.
+The text goes to Claude (Anthropic); see docs/decisions/0005-*.md.
+
+A speaker model splits the audio by voice: "Speaker 1", "Speaker 2", ... (up to 8). If
+<file>.tracks/tracks.json exists (the app recorded the microphone too), the microphone track is
+"Me" and only the other track is split. With --claude, Claude puts in names it is sure of.
+The model was picked by the test in bench/ (see docs/decisions/0003-*.md).
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+MODEL = "mlx-community/Qwen3-ASR-1.7B-8bit"
+MODEL_NAME = "Qwen3-ASR 1.7B (8-bit)"
+# Tells speakers apart (up to 8), see docs/decisions/0006-*.md.
+DIAR_MODEL = "mlx-community/Nemotron-3-Diarization"
+
+
+def say(msg: str) -> None:
+    print(msg, flush=True)
+
+
+SR = 16000
+PAUSE_SECONDS = 1.5
+
+
+def clock(t: float) -> str:
+    t = int(max(0, t))
+    h, m, sec = t // 3600, t % 3600 // 60, t % 60
+    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m:02d}:{sec:02d}"
+
+
+def load_16k(path: Path):
+    import numpy as np
+    from mlx_audio.audio_io import read
+    audio, _ = read(str(path), dtype="float32", sample_rate=SR, nchannels=1)
+    return np.asarray(audio, dtype=np.float32).reshape(-1)
+
+
+def speech_parts(wave):
+    """Speech parts as (start, end) sample ranges, at most 30 s each (Silero VAD)."""
+    from mlx_audio.stt.models.cohere_asr.vad import SileroMlxBackend, merge_runs
+    runs = merge_runs(SileroMlxBackend().detect_speech(wave), SR, merge_gap_s=1.0, max_chunk_s=30.0)
+    return [(r.start_sample, r.end_sample) for r in runs]
+
+
+def read_words(path: Path | None) -> list[str]:
+    """Words from the list: one per line, "#" starts a comment."""
+    if not path or not path.is_file():
+        return []
+    words = (line.split("#", 1)[0].strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return list(dict.fromkeys(w for w in words if w))
+
+
+WORDS_HEADER = """# Words for Sound Recorder: names, product and team names, acronyms. One per line.
+# The speech model gets them as hints. "Fix names and terms with Claude" adds new ones.
+# Edit freely. Lines that start with # are skipped.
+"""
+
+
+def add_words(path: Path, new: list[str]) -> list[str]:
+    """Appends words that are not in the list yet (any case). Returns the added words."""
+    have = {w.casefold() for w in read_words(path)}
+    added = []
+    for w in (w.strip() for w in new):
+        if w and "\n" not in w and len(w) <= 60 and w.casefold() not in have:
+            have.add(w.casefold())
+            added.append(w)
+    if added:
+        old = path.read_text(encoding="utf-8") if path.is_file() else WORDS_HEADER
+        if not old.endswith("\n"):
+            old += "\n"
+        tmp = path.with_suffix(".part")
+        tmp.write_text(old + "\n".join(added) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    return added
+
+
+FIX_MODEL = "opus"  # Opus found more errors than Sonnet and guessed less (test on 2026-11-30).
+FIX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "fixes": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+            "required": ["old", "new"]}},
+        "words": {"type": "array", "items": {"type": "string"}},
+        "speakers": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"label": {"type": "string"}, "name": {"type": "string"}},
+            "required": ["label", "name"]}},
+    },
+    "required": ["fixes", "words", "speakers"],
+}
+FIX_PROMPT = """You fix speech recognition errors in a meeting transcript. Return JSON only.
+fixes: misheard names, product names, team names, company terms and acronyms, and words that are \
+clearly misheard (they make no sense where they are). Use the whole meeting and the known words as \
+context: a term spelled right in one place shows how to fix it in another. "old" is copied exactly \
+from the transcript, with enough words around it that it only matches the wrong place. "new" is the \
+same text with only the error fixed. Do not fix grammar, style, repeated words or filler words. Do \
+not change timestamps or speaker labels. If you are not sure what was said, leave it.
+words: new terms for a word list that helps the speech model next time. Strict rules:
+- Only names of this company's products, teams, bots, internal tools and internal acronyms, and \
+rare product names a speech model would likely misspell.
+- Only if you are sure of the spelling (it is in the known words, or the meeting makes it clear).
+- No people's names. No well-known words, products, companies or acronyms (for example AWS, S3, \
+Zoom, Slack, Notion, GitLab, Kubernetes, Google Meet). No normal dictionary words.
+- No terms already in the known words.
+Most meetings add 0 to 3 words. When in doubt, leave it out.
+speakers: names for labels like "Speaker 2". "Me" is the person who recorded; never rename it. \
+Give a name only when the talk makes it clear, for example: someone says "Hi, Robin" or "Marco, \
+you're muted" and that speaker answers next; "thank you, Roman" right after that speaker talked; \
+someone introduces themselves. Use the first name as spoken. One name per label, and no name for \
+two labels. If you are not sure, leave the label out."""
+MAX_NEW_WORDS = 5  # a safety cap per run, so one bad answer cannot flood the list
+
+
+def fix_with_claude(claude: str, text: str, words: list[str]):
+    """Asks Claude for exact replacements, so it cannot drop or rewrite anything else, and for
+    speaker names. Returns (fixed text, applied fixes, words Claude found, {label: name})."""
+    known = ", ".join(words) if words else "(none yet)"
+    cmd = [claude, "-p", "--model", FIX_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+           "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(FIX_SCHEMA),
+           "--system-prompt", FIX_PROMPT, f"Known words: {known}\n\nThe transcript follows on stdin."]
+    # An empty folder, so Claude sees no project files or CLAUDE.md.
+    with tempfile.TemporaryDirectory() as empty:
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError((r.stderr or r.stdout).strip()[:300] or f"exit {r.returncode}")
+    if out.get("is_error") or not isinstance(out.get("structured_output"), dict):
+        raise RuntimeError(str(out.get("result") or out.get("subtype") or "no result")[:300])
+    data = out["structured_output"]
+    applied = []
+    for f in data.get("fixes", []):
+        old, new = str(f.get("old", "")), str(f.get("new", ""))
+        if old and old != new and old in text:
+            text = text.replace(old, new)
+            applied.append((old, new))
+    names = {}
+    for sp in data.get("speakers", []):
+        label, name = str(sp.get("label", "")).strip(), str(sp.get("name", "")).strip()
+        if re.fullmatch(r"Speaker \d+", label) and name and name != "Me" and name not in names.values():
+            names[label] = name
+    for label, name in names.items():
+        text = re.sub(rf"^(\[[\d:]+\]) {label}:", rf"\1 {name}:", text, flags=re.M)
+    return text, applied, [str(w) for w in data.get("words", [])], names
+
+
+def hotword_echo(text: str, words: list[str]) -> bool:
+    """True if the text is the hot word list itself. On quiet audio the model can write out its
+    hints (seen: "Dashly, DataCo, Bricks, Flowly, ..."). Such text is dropped."""
+    if not words:
+        return False
+    known = {w.casefold() for w in words}
+    items = [i.strip(" .!?;:").casefold() for i in text.split(",")]
+    items = [i for i in items if i]
+    hits = sum(i in known for i in items)
+    return hits >= 3 and hits >= 0.6 * len(items)
+
+
+def speaker_parts(diar, wave) -> list[tuple[int, int, int]]:
+    """Speech parts as (start, end, speaker) sample ranges, at most 30 s each, from the speaker model.
+    Speakers are numbered from 0 in the order they first talk."""
+    out = diar.generate(wave, sample_rate=SR, threshold=0.5, min_duration=0.3, merge_gap=0.5)
+    segs = sorted(out.segments, key=lambda g: g.start)
+
+    def covered(g) -> bool:
+        # A short part inside another speaker's part is mostly the same audio (people talk at the
+        # same time); transcribing it gives the same words twice.
+        if g.end - g.start >= 1.0:
+            return False
+        return any(o.speaker != g.speaker and o.start <= g.start + 0.1 and o.end >= g.end - 0.1 for o in segs)
+
+    turns = []  # [start s, end s, speaker]
+    for g in segs:
+        if covered(g):
+            continue
+        if turns and turns[-1][2] == g.speaker and g.start - turns[-1][1] < 1.0:
+            turns[-1][1] = max(turns[-1][1], g.end)
+        else:
+            turns.append([g.start, g.end, g.speaker])
+    parts = []
+    for a, b, spk in turns:
+        while b - a > 0.2:
+            parts.append((int(a * SR), int(min(b, a + 30) * SR), spk))
+            a += 30
+    return parts
+
+
+def load_diarizer():
+    """The speaker model, or None if it cannot load. Downloads it once (about 200 MB)."""
+    from huggingface_hub import snapshot_download
+    from mlx_audio.vad import load
+    try:
+        try:
+            path = snapshot_download(DIAR_MODEL, local_files_only=True)
+        except Exception:
+            say("Downloading the speaker model (once, about 200 MB)...")
+            path = snapshot_download(DIAR_MODEL)
+        diar = load(path, strict=True)
+        diar.set_streaming_config("offline")
+        return diar
+    except Exception as e:  # noqa: BLE001 - without it, the transcript still works
+        say(f"Problem: the speaker model could not load, so speakers are not told apart. ({e})")
+        return None
+
+
+def transcribe_parts(model, sources, language: str | None, words: list[str]) -> str:
+    """sources: (label, 16 kHz audio, start in the final file). A label of None means the track
+    has several people: the speaker model splits it into "Speaker 1", "Speaker 2", ...
+    Returns lines like "[01:23] Me: ..." in time order."""
+    jobs = []  # (time in the final file, label, audio)
+    diar = None
+    for label, wave, offset in sources:
+        if label is None:
+            diar = diar or load_diarizer()
+        if label is None and diar is not None:
+            parts = speaker_parts(diar, wave)
+            if parts:
+                say(f"Speakers: {len({p[2] for p in parts})}")
+            for s, e, spk in parts:
+                jobs.append((s / SR + offset, f"Speaker {spk + 1}", wave[s:e]))
+        else:
+            for s, e in speech_parts(wave):
+                jobs.append((s / SR + offset, label or "Others", wave[s:e]))
+    jobs.sort(key=lambda j: j[0])
+    if not jobs:
+        return ""
+    if language is None:
+        # Short parts can fool language detection, so detect once on the longest part.
+        longest = max(jobs, key=lambda j: len(j[2]))
+        language = model.generate(longest[2]).language or None
+        if isinstance(language, list):
+            language = language[0] if language else None
+        if language:
+            say(f"Language: {language}")
+    say(f"Transcribing {len(jobs)} speech parts...")
+    turns = []  # [time, label, text, end time]
+    for i, (t, name, audio) in enumerate(jobs, 1):
+        text = model.generate(audio, language=language, hotwords=words or None).text.strip()
+        end = t + len(audio) / SR
+        if hotword_echo(text, words):
+            say(f"  Dropped the word list echo at {clock(t)}")
+            text = ""
+        if text:
+            # Same speaker: one paragraph, but a pause starts a new line ("Me" never splits).
+            if turns and turns[-1][1] == name and (name == "Me" or t - turns[-1][3] < PAUSE_SECONDS):
+                turns[-1][2] += " " + text
+                turns[-1][3] = end
+            else:
+                turns.append([t, name, text, end])
+        if i % max(1, len(jobs) // 10) == 0:
+            say(f"  {i}/{len(jobs)}")
+    return "\n\n".join(f"[{clock(t)}] {name}: {text}" for t, name, text, _ in turns)
+
+
+def transcribe_tracks(model, tracks: Path, language: str | None, words: list[str]) -> str:
+    """The app recorded the microphone too: "Me" from mic.wav, the others split by speaker."""
+    meta = json.loads((tracks / "tracks.json").read_text())
+    shift = float(meta.get("trim_start", 0))
+    return transcribe_parts(model, [
+        (None, load_16k(tracks / meta["others"]), -shift),
+        ("Me", load_16k(tracks / meta["me"]), float(meta["me_offset"]) - shift),
+    ], language, words)
+
+
+def local_model():
+    """Path of the downloaded model, or None. Makes no network call."""
+    from huggingface_hub import snapshot_download
+    from mlx_audio.utils import DEFAULT_ALLOW_PATTERNS
+    try:
+        return Path(snapshot_download(MODEL, local_files_only=True, allow_patterns=DEFAULT_ALLOW_PATTERNS))
+    except Exception:
+        return None
+
+
+def info() -> None:
+    """For the app: the model and where it is stored. A list, so the app can offer a choice later."""
+    from huggingface_hub.constants import HF_HUB_CACHE
+    path = local_model()
+    # The snapshot folder holds links into blobs/; the model folder holds both.
+    folder = path.parent.parent if path else Path(HF_HUB_CACHE) / ("models--" + MODEL.replace("/", "--"))
+    # Files are links, possibly into a cache shared by all models: count each real file once.
+    size = sum(f.stat().st_size for f in {f.resolve() for f in path.rglob("*")} if f.is_file()) if path else 0
+    print(json.dumps({"models": [{"id": MODEL, "name": MODEL_NAME, "path": str(folder),
+                                  "downloaded": path is not None, "bytes": size}]}))
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="sr-transcribe", description=__doc__.splitlines()[0])
+    ap.add_argument("wav", type=Path, nargs="?", help="the recording, or a .txt transcript to fix with --claude")
+    ap.add_argument("--language", help="for example English or German (default: detect)")
+    ap.add_argument("--info", action="store_true", help="print the model and where it is stored, as JSON")
+    ap.add_argument("--words", type=Path, help="word list file (hot words); created if missing")
+    ap.add_argument("--claude", help="path of the claude CLI: fix names and terms after the transcript")
+    a = ap.parse_args()
+    if a.info:
+        return info()
+    if a.wav is None:
+        ap.error("give a WAV file, or --info")
+    if not a.wav.is_file():
+        sys.exit(f"File not found: {a.wav}")
+    words = read_words(a.words)
+    out = a.wav.with_suffix(".txt")
+    if a.wav.suffix == ".txt":
+        if not a.claude:
+            ap.error("a .txt file needs --claude")
+        return fix_file(out, a.claude, words, a.words)
+
+    # Progress bars write many lines into the app log; keep the output short.
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+    from huggingface_hub import snapshot_download
+    from mlx_audio.stt import load
+    from mlx_audio.utils import DEFAULT_ALLOW_PATTERNS
+
+    path = local_model()
+    if path:
+        say("Loading transcription model...")
+    else:
+        say("Downloading transcription model (once, about 2.5 GB)...")
+        path = snapshot_download(MODEL, allow_patterns=DEFAULT_ALLOW_PATTERNS)
+    model = load(path)
+    if words:
+        say(f"Hot words: {len(words)} from {a.words}")
+    t = time.perf_counter()
+    tracks = a.wav.with_suffix(".tracks")
+    if (tracks / "tracks.json").is_file():
+        text = transcribe_tracks(model, tracks, a.language, words)
+    else:
+        text = transcribe_parts(model, [(None, load_16k(a.wav), 0.0)], a.language, words)
+
+    write_text(out, text)
+    say(f"Transcribed in {time.perf_counter() - t:.0f} s: {len(text.split())} words")
+    if a.claude:
+        del model  # free the memory before Claude runs
+        fix_file(out, a.claude, words, a.words)
+    say(f"Transcript: {out}")
+
+
+def write_text(out: Path, text: str) -> None:
+    tmp = out.with_suffix(".txt.part")
+    tmp.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+    tmp.replace(out)
+
+
+def fix_file(out: Path, claude: str, words: list[str], words_file: Path | None) -> None:
+    """Fixes names and terms in the transcript with Claude. A failure keeps the transcript as it is."""
+    say("Fixing names and terms with Claude...")
+    t = time.perf_counter()
+    try:
+        text, applied, found, names = fix_with_claude(claude, out.read_text(encoding="utf-8"), words)
+    except Exception as e:  # noqa: BLE001 - any failure: keep the transcript, tell the user
+        say(f"Problem: Claude could not fix the transcript. It is kept as it is. ({e})")
+        return
+    if applied or names:
+        write_text(out, text)
+    if names:
+        say("Speaker names: " + ", ".join(f"{k} = {v}" for k, v in names.items()))
+    say(f"Claude fixed {len(applied)} places in {time.perf_counter() - t:.0f} s:")
+    for old, new in applied:
+        say(f"  {old} -> {new}")
+    if words_file:
+        added = add_words(words_file, found[:MAX_NEW_WORDS])
+        if added:
+            say(f"New words in {words_file.name}: {', '.join(added)}")
+
+
+if __name__ == "__main__":
+    main()
