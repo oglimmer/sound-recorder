@@ -61,8 +61,13 @@ def load_16k(path: Path):
 
 def speech_parts(wave):
     """Speech parts as (start, end) sample ranges, at most 30 s each (Silero VAD)."""
-    from mlx_audio.stt.models.cohere_asr.vad import SileroMlxBackend, merge_runs
-    runs = merge_runs(SileroMlxBackend().detect_speech(wave), SR, merge_gap_s=1.0, max_chunk_s=30.0)
+    from mlx_audio.stt.models.cohere_asr.vad import SileroMlxBackend, SpeechRun, merge_runs
+    vad, step, found = SileroMlxBackend(), 4096 * 2400, []  # ~10 min, whole 256 ms VAD blocks
+    # The VAD keeps one Metal buffer per 32 ms; a whole long recording (seen: 3.8 h) passes
+    # Metal's buffer limit. Parts that touch at a cut are joined again by merge_runs.
+    for off in range(0, len(wave), step):
+        found += [SpeechRun(r.start_sample + off, r.end_sample + off) for r in vad.detect_speech(wave[off:off + step])]
+    runs = merge_runs(found, SR, merge_gap_s=1.0, max_chunk_s=30.0)
     return [(r.start_sample, r.end_sample) for r in runs]
 
 
