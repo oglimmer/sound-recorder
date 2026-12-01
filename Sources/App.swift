@@ -76,6 +76,11 @@ final class Recorder: ObservableObject {
     @Published var lastFile: URL?
     @Published var transcribing = false
     @Published var lastTranscript: URL?
+    /// Claude writes meeting notes from lastTranscript to <name>.summary.md (the Summary button).
+    @Published var summarizing = false
+    @Published var lastSummary: URL?
+    /// The built-in summary instructions, from sr-transcribe. "" = not loaded yet.
+    @Published var defaultSummaryPrompt = ""
     /// What went wrong last, shown in red in the record bar. nil = no problem.
     @Published var problem: String?
     /// Set to true to open the log window (ContentView opens it and resets this).
@@ -104,6 +109,15 @@ final class Recorder: ObservableObject {
         apps = parseApps(runCatap(["list-apps", "--all"]))
         refreshModels()
         refreshClaude()
+        refreshSummaryPrompt()
+    }
+
+    func refreshSummaryPrompt() {
+        guard transcribePath != nil, defaultSummaryPrompt.isEmpty else { return }
+        Task.detached {
+            let text = runTool(transcribePath, ["--default-summary-prompt"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            await MainActor.run { self.defaultSummaryPrompt = text }
+        }
     }
 
     /// Asks claude for its version and login (a few 100 ms, so off the main thread).
@@ -141,6 +155,7 @@ final class Recorder: ObservableObject {
         log = ""
         lastFile = nil
         lastTranscript = nil
+        lastSummary = nil
         problem = nil
         recordingLabel = micUID.isEmpty ? label : "\(label) and your microphone"
 
@@ -261,14 +276,42 @@ final class Recorder: ObservableObject {
     // catap saves the file on Ctrl+C, so send SIGINT.
     func stop() { running?.interrupt() }
 
-    /// Runs sr-transcribe on the file and waits. Call it off the main thread: it takes about
-    /// 1/25 of the recording length, plus the model download the first time.
-    /// fix: Claude fixes names and terms after. trashAudio: moves the audio to the Trash if the transcript is there.
-    nonisolated func runTranscriber(_ file: URL, fix: Bool, trashAudio: Bool) {
-        guard let transcribePath else { return }
+    /// Opens the meeting notes for the last transcript. Claude writes them first if they are not there yet.
+    func summary() {
+        guard let txt = lastTranscript, let transcribePath, let claudePath, !summarizing else { return }
+        let dest = txt.deletingPathExtension().appendingPathExtension("summary.md")
+        if FileManager.default.fileExists(atPath: dest.path) {
+            lastSummary = dest
+            NSWorkspace.shared.open(dest)
+            return
+        }
+        summarizing = true
+        problem = nil
+        Task.detached {
+            // The user's own instructions from Settings, if any. Empty = the built-in ones.
+            let custom = (UserDefaults.standard.string(forKey: "summaryPrompt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let failed = self.runHelper(transcribePath, [txt.path, "--summary", "--claude", claudePath, "--words", wordsFile.path]
+                                        + (custom.isEmpty ? [] : ["--summary-prompt", custom]))
+            let ok = failed == nil && FileManager.default.fileExists(atPath: dest.path)
+            await MainActor.run {
+                if let failed { self.log += failed }
+                self.summarizing = false
+                if ok {
+                    self.lastSummary = dest
+                    NSWorkspace.shared.open(dest)
+                } else {
+                    self.problem = self.log.split(separator: "\n").last(where: { $0.hasPrefix("Problem: ") })
+                        .map { String($0.dropFirst("Problem: ".count)) } ?? "The summary failed. Open the log for details."
+                }
+            }
+        }
+    }
+
+    /// Runs a tool, adds its output to the log as it comes, and waits. Returns a log note if it failed.
+    nonisolated func runHelper(_ path: String, _ args: [String]) -> String? {
         let p = Process()
-        p.executableURL = URL(fileURLWithPath: transcribePath)
-        p.arguments = [file.path, "--words", wordsFile.path] + (fix && claudePath != nil ? ["--claude", claudePath!] : [])
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = args
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -276,16 +319,25 @@ final class Recorder: ObservableObject {
             let s = String(decoding: h.availableData, as: UTF8.self)
             Task { @MainActor in self.log += s }
         }
-        var note = ""
-        var exitOK = false
+        defer { pipe.fileHandleForReading.readabilityHandler = nil }
         do {
             try p.run()
             p.waitUntilExit()
-            exitOK = p.terminationStatus == 0
-            if !exitOK { note = "Transcription failed (exit \(p.terminationStatus))\n" }
+            return p.terminationStatus == 0 ? nil : "\(URL(fileURLWithPath: path).lastPathComponent) failed (exit \(p.terminationStatus))\n"
         } catch {
-            note = "Could not start sr-transcribe: \(error.localizedDescription)\n"
+            return "Could not start \(URL(fileURLWithPath: path).lastPathComponent): \(error.localizedDescription)\n"
         }
+    }
+
+    /// Runs sr-transcribe on the file and waits. Call it off the main thread: it takes about
+    /// 1/25 of the recording length, plus the model download the first time.
+    /// fix: Claude fixes names and terms after. trashAudio: moves the audio to the Trash if the transcript is there.
+    nonisolated func runTranscriber(_ file: URL, fix: Bool, trashAudio: Bool) {
+        guard let transcribePath else { return }
+        let failed = runHelper(transcribePath,
+                               [file.path, "--words", wordsFile.path] + (fix && claudePath != nil ? ["--claude", claudePath!] : []))
+        var note = failed ?? ""
+        let exitOK = failed == nil
         let txt = file.deletingPathExtension().appendingPathExtension("txt")
         let ok = exitOK && FileManager.default.fileExists(atPath: txt.path)
         var trashed = false
@@ -304,7 +356,6 @@ final class Recorder: ObservableObject {
             }
         }
         Task { @MainActor in
-            pipe.fileHandleForReading.readabilityHandler = nil
             self.log += note
             // sr-transcribe reports problems that did not stop it as "Problem: ..." lines.
             if let line = self.log.split(separator: "\n").last(where: { $0.hasPrefix("Problem: ") }) {
@@ -329,7 +380,7 @@ struct ContentView: View {
     // Only one model for now; the picker shows which one and where it is. sr-transcribe does not read this yet.
     @AppStorage("modelID") private var modelID = ""
 
-    private var busy: Bool { r.running != nil || r.transcribing }
+    private var busy: Bool { r.running != nil || r.transcribing || r.summarizing }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -436,7 +487,7 @@ struct ContentView: View {
     }
 
     private var canRecord: Bool {
-        catapPath != nil && !r.transcribing && (r.mode == 0 ? !r.deviceUID.isEmpty : !r.app.isEmpty)
+        catapPath != nil && !r.transcribing && !r.summarizing && (r.mode == 0 ? !r.deviceUID.isEmpty : !r.app.isEmpty)
     }
 
     private func refresh() {
@@ -527,6 +578,13 @@ struct RecordBar: View {
             if !recording {
                 if let t = r.lastTranscript {
                     Button("Open Transcript") { NSWorkspace.shared.open(t) }
+                    if transcribePath != nil, r.claudeReady {
+                        Button("Summary", action: r.summary)
+                            .disabled(r.summarizing)
+                            .help(r.lastSummary == nil
+                                  ? "Claude writes meeting notes: summary, decisions, action items. The transcript text goes to Claude."
+                                  : "Open the meeting notes")
+                    }
                 }
                 if let f = r.lastFile {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([f]) }
@@ -544,10 +602,10 @@ struct RecordBar: View {
                 Text(problem).foregroundStyle(.red)
             } else if recording {
                 Text("Recording \(r.recordingLabel)").foregroundStyle(.secondary)
-            } else if r.transcribing {
+            } else if r.transcribing || r.summarizing {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.small)
-                    Text("Writing the transcript…").foregroundStyle(.secondary)
+                    Text(r.transcribing ? "Writing the transcript…" : "Writing the summary…").foregroundStyle(.secondary)
                 }
             } else if let f = r.lastFile {
                 Text("Saved \(f.lastPathComponent)").foregroundStyle(.secondary)
@@ -613,6 +671,15 @@ struct AppCommands: Commands {
 struct SettingsView: View {
     @ObservedObject var r: Recorder
     @AppStorage("modelID") private var modelID = ""
+    /// The user's summary instructions. "" = use the built-in ones (r.defaultSummaryPrompt).
+    @AppStorage("summaryPrompt") private var summaryPrompt = ""
+
+    /// Shows the built-in text until the user changes it. Saves "" while it equals the built-in text,
+    /// so a better built-in prompt in a later version still reaches the user.
+    private var promptText: Binding<String> {
+        Binding(get: { summaryPrompt.isEmpty ? r.defaultSummaryPrompt : summaryPrompt },
+                set: { summaryPrompt = $0.trimmingCharacters(in: .whitespacesAndNewlines) == r.defaultSummaryPrompt ? "" : $0 })
+    }
 
     var body: some View {
         Form {
@@ -642,6 +709,28 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                 }
                 Button("Edit Word List…", action: openWordList)
+            }
+            if transcribePath != nil {
+                Section {
+                    TextEditor(text: promptText)
+                        .font(.caption.monospaced())
+                        .frame(height: 220)
+                        .disabled(r.defaultSummaryPrompt.isEmpty && summaryPrompt.isEmpty)
+                    HStack {
+                        Text(summaryPrompt.isEmpty ? "Built-in instructions" : "Your own instructions")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Reset to Default") { summaryPrompt = "" }
+                            .disabled(summaryPrompt.isEmpty)
+                    }
+                } header: {
+                    Text("Summary instructions")
+                } footer: {
+                    Text("Claude gets these instructions with the transcript, the start time, the length, the speaker labels and the word list.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             Section("Claude Code") {
                 if let claudePath {

@@ -43,6 +43,11 @@ struct HelpView: View {
                     para("If this is on, the app keeps only the transcript. The audio goes to the Trash, and only after the transcript was written. You can put it back from the Trash.")
                 }
 
+                step("doc.text", "7. Summary") {
+                    para("After the transcript, click Summary. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
+                    para("They are saved next to the transcript as <name>.summary.md and open when they are done. A second click opens them again. The transcript text goes to Claude.")
+                }
+
                 step("gearshape", "On this Mac") {
                     status("catap (recording)", catapPath)
                     status("sr-transcribe (transcript)", transcribePath)

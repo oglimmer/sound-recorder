@@ -2,6 +2,7 @@
 
 Usage: sr-transcribe <file.wav> [--language English] [--words words.txt] [--claude /path/to/claude]
        sr-transcribe <file.txt> --claude /path/to/claude   (only fix names and terms in a transcript)
+       sr-transcribe <file.txt> --summary --claude /path/to/claude   (write meeting notes to <file>.summary.md)
        sr-transcribe --info   (prints the model and where it is stored, as JSON)
 
 Writes <file>.txt. Prints short status lines for the Sound Recorder log. A line that starts
@@ -11,6 +12,8 @@ with "Problem: " is a problem that did not stop the run; the app shows it in red
 gets them as hot words, so it spells them right. With --claude, Claude adds new words to it.
 --claude: after the transcript, Claude finds misheard names and terms and fixes only those places.
 The text goes to Claude (Anthropic); see docs/decisions/0005-*.md.
+--summary: Claude writes meeting notes (summary, decisions, action items) from a transcript.
+--summary-prompt: use this text instead of the built-in prompt (--default-summary-prompt prints it).
 
 A speaker model splits the audio by voice: "Speaker 1", "Speaker 2", ... (up to 8). If
 <file>.tracks/tracks.json exists (the app recorded the microphone too), the microphone track is
@@ -19,6 +22,7 @@ The model was picked by the test in bench/ (see docs/decisions/0003-*.md).
 """
 
 import argparse
+import datetime as dt
 import json
 import os
 import re
@@ -164,6 +168,101 @@ def fix_with_claude(claude: str, text: str, words: list[str]):
     for label, name in names.items():
         text = re.sub(rf"^(\[[\d:]+\]) {label}:", rf"\1 {name}:", text, flags=re.M)
     return text, applied, [str(w) for w in data.get("words", [])], names
+
+
+SUMMARY_MODEL = "opus"
+SUMMARY_PROMPT = """You write the notes of a meeting from its transcript. The reader may not have been \
+in the meeting. In two minutes they must know what was decided, who does what, and what is still open.
+
+About the transcript:
+- It comes from speech recognition. Some words are misheard. Read past clear errors and never copy \
+them; the known words show how names and terms are spelled. If you cannot tell what was said, leave it out.
+- Lines are "[mm:ss] Label: text". "Me" is the person who recorded the meeting. "Speaker N" is \
+another person whose name is not known; use the real name only when the talk makes it clear. \
+"Others" is one or more other people.
+- Two people can talk at the same time, so a few lines can be out of order.
+
+Write Markdown in the main language of the meeting (a German meeting gets German notes, headings \
+too). Use this form, and leave out a section that would be empty:
+
+# <title: what the meeting was about, in a few words>
+<date and time> · <length> · <people, by name or label>
+
+## Summary
+Two to four sentences: why the meeting happened and what came out of it.
+
+## Decisions
+- One line per decision. [mm:ss]
+
+## Action items
+- [ ] **Owner**: task, due date if one was said. [mm:ss]
+
+## Discussion
+### <topic>
+- Facts, numbers, arguments, concerns, and who said them where it matters.
+
+## Open questions
+- Questions with no answer, risks, things to check later.
+
+Rules:
+- Use only what the transcript says. Never make up owners, dates, numbers or decisions. Mark \
+doubt with "(unclear)", in the language of the notes.
+- A decision is something people agreed on. A proposal or an idea is not a decision; it goes \
+to Discussion or Open questions.
+- An action item is a task that someone took or was given. Owner "Me" if the recorder took it. \
+Owner "(open)" if nobody took it.
+- Order Discussion topics as they came up. For a stand-up or status round, make one topic per person instead.
+- Keep names, numbers, dates and terms exact.
+- Leave out greetings, small talk and call trouble ("you are muted"), unless it changed something.
+- Fit the length to the meeting: a 5 minute call gets a few lines, an hour gets more. Write \
+short bullets, not prose. No filler such as "The team discussed".
+- Give the notes only: no text before or after them, no code fence."""
+
+
+def meeting_facts(txt: Path, text: str) -> str:
+    """Start time (from the file name, which is in UTC), length and speaker labels, for the summary."""
+    facts = []
+    m = re.search(r"(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})", txt.stem)
+    if m:
+        start = dt.datetime.fromisoformat(f"{m[1]}T{m[2]}:{m[3]}:{m[4]}+00:00").astimezone()
+        facts.append(f"Start: {start:%Y-%m-%d %H:%M} (local time)")
+    stamps = re.findall(r"^\[(?:(\d+):)?(\d+):(\d+)\]", text, flags=re.M)
+    if stamps:
+        h, mi, se = stamps[-1]
+        facts.append(f"Length: about {max(1, round((int(h or 0) * 3600 + int(mi) * 60 + int(se)) / 60))} min")
+    labels = list(dict.fromkeys(re.findall(r"^\[[\d:]+\] ([^:\n]+):", text, flags=re.M)))
+    if labels:
+        facts.append("Labels in the transcript: " + ", ".join(labels))
+    facts.append(f"Recorded from: {txt.stem[:m.start()].rstrip('-') if m else txt.stem}")
+    return "\n".join(facts)
+
+
+def summarize_file(txt: Path, claude: str, words: list[str], prompt: str | None = None) -> None:
+    """Writes <file>.summary.md with meeting notes by Claude. Exits non-zero on failure."""
+    say("Writing the summary with Claude...")
+    t = time.perf_counter()
+    text = txt.read_text(encoding="utf-8")
+    if not text.strip():
+        sys.exit("Problem: the transcript is empty, so there is nothing to summarize.")
+    known = ", ".join(words) if words else "(none)"
+    cmd = [claude, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+           "--no-session-persistence", "--output-format", "json", "--system-prompt", prompt or SUMMARY_PROMPT,
+           f"{meeting_facts(txt, text)}\nKnown words: {known}\n\nThe transcript follows on stdin."]
+    with tempfile.TemporaryDirectory() as empty:
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        sys.exit(f"Problem: Claude could not write the summary. ({(r.stderr or r.stdout).strip()[:300] or r.returncode})")
+    notes = str(out.get("result") or "").strip()
+    if out.get("is_error") or not notes:
+        sys.exit(f"Problem: Claude could not write the summary. ({str(out.get('result') or out.get('subtype'))[:300]})")
+    notes = re.sub(r"^```(?:markdown|md)?\n(.*)\n```$", r"\1", notes, flags=re.S)  # in case it adds a fence
+    dest = txt.with_suffix(".summary.md")
+    tmp = dest.with_suffix(".part")
+    tmp.write_text(notes + "\n", encoding="utf-8")
+    tmp.replace(dest)
+    say(f"Summary in {time.perf_counter() - t:.0f} s: {dest}")
 
 
 def hotword_echo(text: str, words: list[str]) -> bool:
@@ -313,9 +412,14 @@ def main() -> None:
     ap.add_argument("--info", action="store_true", help="print the model and where it is stored, as JSON")
     ap.add_argument("--words", type=Path, help="word list file (hot words); created if missing")
     ap.add_argument("--claude", help="path of the claude CLI: fix names and terms after the transcript")
+    ap.add_argument("--summary", action="store_true", help="with a .txt file and --claude: write meeting notes")
+    ap.add_argument("--summary-prompt", help="instructions for the summary, instead of the built-in ones")
+    ap.add_argument("--default-summary-prompt", action="store_true", help="print the built-in summary instructions")
     a = ap.parse_args()
     if a.info:
         return info()
+    if a.default_summary_prompt:
+        return print(SUMMARY_PROMPT)
     if a.wav is None:
         ap.error("give a WAV file, or --info")
     if not a.wav.is_file():
@@ -325,6 +429,8 @@ def main() -> None:
     if a.wav.suffix == ".txt":
         if not a.claude:
             ap.error("a .txt file needs --claude")
+        if a.summary:
+            return summarize_file(a.wav, a.claude, words, (a.summary_prompt or "").strip() or None)
         return fix_file(out, a.claude, words, a.words)
 
     # Progress bars write many lines into the app log; keep the output short.
