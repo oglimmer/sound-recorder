@@ -153,3 +153,90 @@ assert(parseClaudeStatus("""
 """) == ClaudeStatus(loggedIn: true, email: "a@b.c", subscriptionType: "max"))
 assert(parseClaudeStatus("{\"loggedIn\": false}") == ClaudeStatus(loggedIn: false))
 assert(parseClaudeStatus("error: unknown command") == nil)
+
+// The job queue (Queue.swift).
+assert(tagLines("a\nb\n", "[x] ") == "[x] a\n[x] b\n")
+assert(tagLines("a\nb", "[x] ") == "[x] a\n[x] b\n")
+assert(tagLines("", "[x] ") == "")
+let tagger = LineTagger("[t] ")
+assert(tagger.feed("one\ntw") == "[t] one\n")
+assert(tagger.feed("o\nthr") == "[t] two\n")
+assert(tagger.flush() == "[t] thr\n")
+assert(tagger.text == "one\ntwo\nthr")
+assert(lastProblem("x\nProblem: a\ny\nProblem: b\n") == "b")
+assert(lastProblem("all fine\n") == nil)
+
+func job(_ name: String, _ state: Job.State) -> Job {
+    var j = Job(name: name, file: URL(fileURLWithPath: "/tmp/\(name).wav"), trim: true, transcribe: true,
+                fix: false, trashAudio: false, hasMic: true, micOffset: 0.25)
+    j.state = state
+    return j
+}
+let before = [job("old", .done), job("bad", .failed), job("mid", .working), job("next", .waiting)]
+let after = resumedJobs(before, keep: 1)
+assert(after.map(\.name) == ["bad", "mid", "next"], "\(after.map(\.name))")
+assert(after.map(\.state) == [.failed, .waiting, .waiting])
+let decoded = try! JSONDecoder().decode([Job].self, from: JSONEncoder().encode(before))
+assert(decoded == before)
+// Jobs saved before the "summarize" switch have no such key, and must still load.
+assert(!String(decoding: try! JSONEncoder().encode(before[0]), as: UTF8.self).contains("summarize"))
+assert(decoded[0].summarize == nil)
+assert(before[0].transcriptFile.path == "/tmp/old.txt" && before[0].tracks.path == "/tmp/old.tracks")
+assert(before[0].summaryFile.lastPathComponent == "old.summary.md")
+print("Queue checks OK")
+
+// The archive (Archive.swift).
+let stamp = recordingStart("Jabra Speak 710-2026-12-02T140200")!
+assert(stamp == ISO8601DateFormatter().date(from: "2026-12-02T14:02:00Z")!, "\(stamp)")
+assert(recordingStart("no stamp") == nil)
+assert(recordingSource("Jabra Speak 710-2026-12-02T140200") == "Jabra Speak 710")
+let sample = "[00:05] Me: hi\n[00:40] Speaker 1: hello\n[1:02:31] Me: bye\n"
+assert(transcriptMinutes(sample) == 63, "\(String(describing: transcriptMinutes(sample)))")
+assert(transcriptMinutes("no stamps") == nil)
+assert(transcriptSpeakers(sample) == ["Me", "Speaker 1"])
+assert(notesTitle("# Weekly Sync\n2026-12-02\n## Summary") == "Weekly Sync")
+assert(notesTitle("no title") == nil)
+assert(archiveFolderName(name: "Q4 plan: a/b", start: stamp, timeZone: TimeZone(identifier: "UTC")!) == "2026-12-02 1402 Q4 plan- a-b")
+assert(archiveFolderName(name: " ", start: stamp, timeZone: TimeZone(identifier: "UTC")!) == "2026-12-02 1402 Meeting")
+
+let arch = FileManager.default.temporaryDirectory.appendingPathComponent("sr-archive-check-\(UUID().uuidString)")
+let src = FileManager.default.temporaryDirectory.appendingPathComponent("sr-src-\(UUID().uuidString).txt")
+try! sample.write(to: src, atomically: true, encoding: .utf8)
+let meta = ArchiveMeta(name: "Weekly Sync", start: stamp, minutes: 63, source: "Jabra", speakers: ["Me", "Speaker 1"],
+                       archived: stamp, editPrompt: nil)
+let f1 = try! writeArchiveFolder(in: arch, meta: meta, transcript: src, original: nil, notes: nil)
+let f2 = try! writeArchiveFolder(in: arch, meta: meta, transcript: src, original: nil, notes: nil)
+assert(f2.lastPathComponent == f1.lastPathComponent + " 2", f2.lastPathComponent)
+assert(FileManager.default.fileExists(atPath: arch.appendingPathComponent("CLAUDE.md").path))
+assert(FileManager.default.fileExists(atPath: src.path), "the source must stay")
+let loaded = loadArchive(arch)
+assert(loaded.count == 2 && loaded[0].meta == meta && loaded[0].transcript == sample, "\(loaded)")
+assert(archiveMatches(loaded[0], "weekly HELLO"))
+assert(!archiveMatches(loaded[0], "weekly nothere"))
+assert(archiveSnippet(loaded[0], "hello") == "[00:40] Speaker 1: hello")
+try? FileManager.default.removeItem(at: arch)
+try? FileManager.default.removeItem(at: src)
+
+// Meeting name from the calendar. Real answer shape from `claude -p --output-format json` (2026-12-02).
+let at = { (s: String) in ISO8601DateFormatter().date(from: s)! }
+let calArgs = calendarLookupArgs(from: at("2026-12-02T16:59:00Z"), to: at("2026-12-02T17:37:00Z"))
+assert(!calArgs.contains("--setting-sources") && !calArgs.contains("--strict-mcp-config"), "they hide the claude.ai connectors")
+assert(calArgs.contains(calendarTool) && calArgs.contains("ToolSearch") && !calArgs.contains(""), "\(calArgs)")
+assert(calArgs.last!.contains("between 2026-12-02T16:59:00Z and 2026-12-02T17:37:00Z"))
+let calOut = #"{"type":"result","is_error":false,"result":"```json\n{\"events\":[{\"title\":\"1 : 1 Joel/Oli\",\"start\":\"2026-12-02T17:30:00+01:00\",\"end\":\"2026-12-02T18:00:00+01:00\",\"allDay\":false},{\"title\":\"iOS27 taskforce - weekly \",\"start\":\"2026-12-02T18:00:00+01:00\",\"end\":\"2026-12-02T18:30:00+01:00\",\"allDay\":false},{\"title\":\"Holiday\",\"start\":\"2026-12-02\",\"end\":\"2026-12-03\",\"allDay\":true}]}\n```"}"#
+guard case .events(let evs) = parseCalendarReply(calOut) else { fatalError("\(parseCalendarReply(calOut))") }
+assert(evs.count == 2 && evs[1].title == "iOS27 taskforce - weekly " && evs[1].start == at("2026-12-02T17:00:00Z"), "\(evs)")
+// Recorded 16:59:49 to about 17:36: the taskforce, not the 1:1 that ends 11 seconds in.
+assert(pickCalendarEvent(evs, start: at("2026-12-02T16:59:49Z"), end: at("2026-12-02T17:36:49Z"))?.title == "iOS27 taskforce - weekly ")
+// Recorded 16:29 to 16:52: the 1:1.
+assert(pickCalendarEvent(evs, start: at("2026-12-02T16:29:00Z"), end: at("2026-12-02T16:52:00Z"))?.title == "1 : 1 Joel/Oli")
+// Only 2 minutes of a 30-minute recording inside an event: no match.
+assert(pickCalendarEvent(evs, start: at("2026-12-02T17:28:00Z"), end: at("2026-12-02T17:58:00Z")) == nil)
+let allDay = [CalendarEvent(title: "Office", start: at("2026-12-02T00:00:00Z"), end: at("2026-12-03T00:00:00Z"), allDay: true)]
+assert(pickCalendarEvent(allDay, start: at("2026-12-02T10:00:00Z"), end: at("2026-12-02T10:30:00Z")) == nil)
+assert(parseCalendarReply(#"{"is_error":false,"result":"{\"events\":[]}"}"#) == .events([]))
+assert(parseCalendarReply(#"{"is_error":false,"result":"{\"error\":\"no tool\"}"}"#) == .problem("no tool"))
+assert(parseCalendarReply(#"{"is_error":true,"result":"Not logged in"}"#) == .problem("Not logged in"))
+assert(parseCalendarReply("") == .problem("Claude gave no answer."))
+if case .problem = parseCalendarReply(#"{"is_error":false,"result":"I could not do that."}"#) {} else { fatalError("prose must fail") }
+print("archive checks ok")

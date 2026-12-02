@@ -3,6 +3,7 @@
 Usage: sr-transcribe <file.wav> [--language English] [--words words.txt] [--claude /path/to/claude]
        sr-transcribe <file.txt> --claude /path/to/claude   (only fix names and terms in a transcript)
        sr-transcribe <file.txt> --summary --claude /path/to/claude   (write meeting notes to <file>.summary.md)
+       sr-transcribe <file.txt> --edit "<what to change>" --claude /path/to/claude   (change the transcript as asked)
        sr-transcribe --info   (prints the model and where it is stored, as JSON)
 
 Writes <file>.txt. Prints short status lines for the Sound Recorder log. A line that starts
@@ -14,6 +15,8 @@ gets them as hot words, so it spells them right. With --claude, Claude adds new 
 The text goes to Claude (Anthropic); see docs/decisions/0005-*.md.
 --summary: Claude writes meeting notes (summary, decisions, action items) from a transcript.
 --summary-prompt: use this text instead of the built-in prompt (--default-summary-prompt prints it).
+--edit: Claude changes the transcript as the user asks (exact replacements only). The old text is
+kept as <file>.original.txt. Used before a meeting goes to the archive.
 
 A speaker model splits the audio by voice: "Speaker 1", "Speaker 2", ... (up to 8). If
 <file>.tracks/tracks.json exists (the app recorded the microphone too), the microphone track is
@@ -410,6 +413,76 @@ def info() -> None:
                                   "downloaded": path is not None, "bytes": size}]}))
 
 
+EDIT_PROMPT = """You change a meeting transcript the way the user asks. You get the user's \
+request and the transcript.
+
+Give the changes as exact replacements:
+- "old" is a piece of the transcript, copied exactly (same spelling, case and spaces).
+- "new" is the text that goes in its place. "" deletes it. To delete whole lines, include the \
+line break at the end of "old".
+- Each change replaces every place where "old" occurs. Make "old" long enough that it matches \
+only the places you mean (for a name, add the words around it when the name is also part of other words).
+- Change only what the request asks for. Keep the "[mm:ss] Label:" form of each line.
+- If the request cannot be done with replacements, or nothing needs a change, give no changes \
+and say why in "note"."""
+EDIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "changes": {"type": "array", "items": {
+            "type": "object",
+            "properties": {"old": {"type": "string"}, "new": {"type": "string"}},
+            "required": ["old", "new"],
+        }},
+        "note": {"type": "string"},
+    },
+    "required": ["changes"],
+}
+
+
+def apply_changes(text: str, changes) -> tuple[str, list[tuple[str, str, int]]]:
+    """Applies exact replacements in order. Returns the text and (old, new, count) for each one that matched."""
+    applied = []
+    for c in changes:
+        old, new = str(c.get("old", "")), str(c.get("new", ""))
+        n = text.count(old) if old and old != new else 0
+        if n:
+            text = text.replace(old, new)
+            applied.append((old, new, n))
+    return text, applied
+
+
+def edit_file(txt: Path, claude: str, request: str, words: list[str]) -> None:
+    """Changes the transcript as the user asks. Keeps the old text in <file>.original.txt. Exits non-zero on failure."""
+    say("Changing the transcript with Claude...")
+    t = time.perf_counter()
+    text = txt.read_text(encoding="utf-8")
+    known = ", ".join(words) if words else "(none)"
+    cmd = [claude, "-p", "--model", FIX_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+           "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(EDIT_SCHEMA),
+           "--system-prompt", EDIT_PROMPT,
+           f"The user's request:\n{request}\n\nKnown words: {known}\n\nThe transcript follows on stdin."]
+    with tempfile.TemporaryDirectory() as empty:
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        sys.exit(f"Problem: Claude could not change the transcript. ({(r.stderr or r.stdout).strip()[:300] or r.returncode})")
+    data = out.get("structured_output")
+    if out.get("is_error") or not isinstance(data, dict):
+        sys.exit(f"Problem: Claude could not change the transcript. ({str(out.get('result') or out.get('subtype'))[:300]})")
+    new, applied = apply_changes(text, data.get("changes", []))
+    if data.get("note"):
+        say(f"Claude: {data['note']}")
+    if applied:
+        original = txt.with_suffix(".original.txt")
+        if not original.exists():  # a second edit keeps the first original
+            original.write_text(text, encoding="utf-8")
+        write_text(txt, new)
+    say(f"Claude changed {sum(n for _, _, n in applied)} places in {time.perf_counter() - t:.0f} s:")
+    for old, new_, n in applied:
+        say(f"  {old.strip()[:80]!r} -> {new_.strip()[:80]!r} ({n}x)")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(prog="sr-transcribe", description=__doc__.splitlines()[0])
     ap.add_argument("wav", type=Path, nargs="?", help="the recording, or a .txt transcript to fix with --claude")
@@ -420,6 +493,7 @@ def main() -> None:
     ap.add_argument("--summary", action="store_true", help="with a .txt file and --claude: write meeting notes")
     ap.add_argument("--summary-prompt", help="instructions for the summary, instead of the built-in ones")
     ap.add_argument("--default-summary-prompt", action="store_true", help="print the built-in summary instructions")
+    ap.add_argument("--edit", help="with a .txt file and --claude: change the transcript as this text asks")
     a = ap.parse_args()
     if a.info:
         return info()
@@ -434,6 +508,8 @@ def main() -> None:
     if a.wav.suffix == ".txt":
         if not a.claude:
             ap.error("a .txt file needs --claude")
+        if a.edit and a.edit.strip():
+            return edit_file(a.wav, a.claude, a.edit.strip(), words)
         if a.summary:
             return summarize_file(a.wav, a.claude, words, (a.summary_prompt or "").strip() or None)
         return fix_file(out, a.claude, words, a.words)

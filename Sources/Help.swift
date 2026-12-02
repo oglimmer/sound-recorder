@@ -19,12 +19,18 @@ struct HelpView: View {
                 step("waveform", "2. After Stop") {
                     para("With a microphone, the app keeps two tracks (the others, and you) in a .tracks folder and mixes them into one WAV file.")
                     para("Trim silence cuts silent parts at the start and the end.")
+                    para("You can record the next meeting at once. Each recording goes to the list under the record bar and waits its turn. The app works on one at a time, also while you record. If you quit the app, it continues at the next start.")
                 }
 
                 step("text.bubble", "3. Transcript") {
                     para("The speech model Qwen3-ASR turns the speech into text. It runs on this Mac, and the audio does not leave it. It finds the language by itself.")
                     para("A second model on this Mac (Nemotron 3 Diarization) tells voices apart. Your microphone is \"Me\". The others are \"Speaker 1\", \"Speaker 2\", and so on, up to 8. A new line starts when the speaker changes or after a pause.")
                     para("The transcript is a .txt file next to the recording. A 20 minute meeting takes about 1 to 2 minutes.")
+                }
+
+                step("archivebox", "Archive") {
+                    para("Click the archive box on a recording to keep it for the long term. Give it a name. If your Google Calendar has an event at the time of the recording, Claude puts its title in the name field (Settings > Archive). A prompt for Claude can fix the transcript first, for example \"Write Jon as John\". Claude writes meeting notes if there are none. The audio goes to the Trash.")
+                    para("Window > Meeting Archive (Shift-Command-A) searches all archived meetings. Copy Prompt for Claude Code gives Claude Code what it needs to search the archive and answer your questions.")
                 }
 
                 step("list.bullet", "4. Word list") {
@@ -44,7 +50,7 @@ struct HelpView: View {
                 }
 
                 step("doc.text", "7. Summary") {
-                    para("After the transcript, click Summary. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
+                    para("After the transcript, click Summary, or turn on \"Write meeting notes with Claude\" to get them every time. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
                     para("They are saved next to the transcript as <name>.summary.md and open when they are done. A second click opens them again. The transcript text goes to Claude.")
                 }
 
