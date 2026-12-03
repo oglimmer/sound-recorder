@@ -293,3 +293,73 @@ func pickCalendarEvent(_ events: [CalendarEvent], start: Date, end: Date) -> Cal
     }
     return best?.event
 }
+
+// MARK: - Markdown blocks for the Archive window
+
+/// One block of a Markdown text. SwiftUI's Markdown only does inline styles (bold, links), so the
+/// Archive window splits the notes into blocks itself. Inline text stays Markdown.
+enum MarkdownBlock: Equatable {
+    case heading(level: Int, text: String)
+    /// A list item. `marker` is "•" or the number with its dot ("1."). `indent` counts levels.
+    case item(marker: String, indent: Int, text: String)
+    case quote(String)
+    case code(String)
+    case paragraph(String)
+    case rule
+}
+
+func markdownBlocks(_ text: String) -> [MarkdownBlock] {
+    var blocks: [MarkdownBlock] = []
+    var para: [String] = []
+    var code: [String]?
+    func flush() {
+        if !para.isEmpty { blocks.append(.paragraph(para.joined(separator: "\n"))); para = [] }
+    }
+    for raw in text.components(separatedBy: "\n") {
+        let line = raw.replacingOccurrences(of: "\t", with: "    ")
+        let t = line.trimmingCharacters(in: .whitespaces)
+        if code != nil {
+            if t.hasPrefix("```") { blocks.append(.code(code!.joined(separator: "\n"))); code = nil }
+            else { code!.append(line) }
+            continue
+        }
+        if t.hasPrefix("```") { flush(); code = []; continue }
+        if t.isEmpty { flush(); continue }
+        if t.count >= 3, Set(t.filter { $0 != " " }).count == 1, "-*_".contains(t.first!) {
+            flush(); blocks.append(.rule); continue
+        }
+        let hashes = t.prefix(while: { $0 == "#" }).count
+        if (1...6).contains(hashes), t.dropFirst(hashes).first == " " {
+            flush()
+            blocks.append(.heading(level: hashes, text: String(t.dropFirst(hashes + 1)).trimmingCharacters(in: .whitespaces)))
+            continue
+        }
+        let indent = (line.prefix(while: { $0 == " " }).count) / 2
+        if let first = t.first, "-*+".contains(first), t.dropFirst().first == " " {
+            flush()
+            var body = String(t.dropFirst(2))
+            for box in ["[ ] ", "[x] ", "[X] "] where body.hasPrefix(box) {
+                body = (box == "[ ] " ? "☐ " : "☑ ") + body.dropFirst(4)
+            }
+            blocks.append(.item(marker: "•", indent: indent, text: body))
+            continue
+        }
+        let digits = t.prefix(while: { $0.isNumber })
+        if !digits.isEmpty, t.dropFirst(digits.count).hasPrefix(". ") || t.dropFirst(digits.count).hasPrefix(") ") {
+            flush()
+            blocks.append(.item(marker: digits + ".", indent: indent, text: String(t.dropFirst(digits.count + 2))))
+            continue
+        }
+        if t.hasPrefix(">") {
+            flush()
+            let body = String(t.dropFirst()).trimmingCharacters(in: .whitespaces)
+            if case .quote(let prev) = blocks.last { blocks[blocks.count - 1] = .quote(prev + "\n" + body) }
+            else { blocks.append(.quote(body)) }
+            continue
+        }
+        para.append(t)
+    }
+    if let code { blocks.append(.code(code.joined(separator: "\n"))) }
+    flush()
+    return blocks
+}

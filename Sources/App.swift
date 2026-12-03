@@ -361,7 +361,14 @@ final class Recorder: ObservableObject {
         calendarBusy = true
         calendarNote = "Looking in your calendar…"
         Task.detached {
-            let reply = self.lookUpCalendar(claude: claudePath, from: start, to: end)
+            // The claude.ai connectors load in the background, so a first try can find no calendar
+            // tool (seen on 2026-12-03; the same call worked again right after). Try up to 3 times.
+            var tried = self.lookUpCalendar(claude: claudePath, from: start, to: end)
+            for _ in 1..<3 {
+                guard case .problem(let why) = tried, !why.contains("60 seconds") else { break }
+                tried = self.lookUpCalendar(claude: claudePath, from: start, to: end)
+            }
+            let reply = tried
             await MainActor.run {
                 guard self.calendarLookup == lookup else { return }
                 self.calendarBusy = false
@@ -1099,6 +1106,7 @@ struct SettingsView: View {
     @AppStorage("archiveDir") private var archiveDirPath = ""
     /// Read by Recorder.askArchive.
     @AppStorage("nameFromCalendar") private var nameFromCalendar = true
+    @AppStorage(archiveFontSizeKey) private var archiveFontSize = 15.0
 
     private func chooseArchiveDir() {
         let panel = NSOpenPanel()
@@ -1189,6 +1197,13 @@ struct SettingsView: View {
                 Text("Meetings you archive go here: one folder per meeting with transcript.txt, notes.md and meeting.json. Meetings already there do not move.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                LabeledContent("Text size") {
+                    HStack {
+                        Slider(value: $archiveFontSize, in: archiveFontSizes, step: 1)
+                        Text("\(Int(archiveFontSize)) pt").monospacedDigit().frame(width: 44, alignment: .trailing)
+                    }
+                }
+                .help("Text size of the notes and transcript in the Meeting Archive window. There, ⌘+ and ⌘− also change it.")
                 Toggle("Name meetings from Google Calendar", isOn: r.claudeReady ? $nameFromCalendar : .constant(false))
                     .disabled(!r.claudeReady)
                     .help("When you archive a recording, Claude reads your Google Calendar at that time and puts the event title in the name field. Only the time goes to Claude, not the transcript.")

@@ -81,6 +81,7 @@ final class ArchiveStore: ObservableObject {
 
 struct ArchiveView: View {
     @ObservedObject var a: ArchiveStore
+    @AppStorage(archiveFontSizeKey) private var fontSize = 15.0
 
     var body: some View {
         NavigationSplitView {
@@ -108,6 +109,18 @@ struct ArchiveView: View {
         }
         .toolbar {
             ToolbarItemGroup {
+                ControlGroup {
+                    Button { fontSize = max(archiveFontSizes.lowerBound, fontSize - 1) } label: {
+                        Label("Smaller Text", systemImage: "textformat.size.smaller")
+                    }
+                    .keyboardShortcut("-")
+                    .help("Smaller text (⌘−)")
+                    Button { fontSize = min(archiveFontSizes.upperBound, fontSize + 1) } label: {
+                        Label("Bigger Text", systemImage: "textformat.size.larger")
+                    }
+                    .keyboardShortcut("+")
+                    .help("Bigger text (⌘+)")
+                }
                 Button(action: a.copyPrompt) {
                     Label(a.copied ? "Copied" : "Copy Prompt for Claude Code", systemImage: a.copied ? "checkmark" : "doc.on.clipboard")
                 }
@@ -150,6 +163,7 @@ struct ArchiveRow: View {
 struct ArchiveDetail: View {
     @ObservedObject var a: ArchiveStore
     let e: ArchiveEntry
+    @AppStorage(archiveFontSizeKey) private var fontSize = 15.0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -181,10 +195,20 @@ struct ArchiveDetail: View {
             }
             Divider()
             ScrollView {
-                Text(rendered(a.showTranscript ? e.transcript : e.notes))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 8)
+                Group {
+                    let text = a.showTranscript ? e.transcript : e.notes
+                    if text.isEmpty {
+                        Text(a.showTranscript ? "No transcript." : "No notes.").foregroundStyle(.secondary)
+                    } else if a.showTranscript {
+                        Text(text).lineSpacing(fontSize * 0.25)
+                    } else {
+                        MarkdownView(text: text, size: fontSize)
+                    }
+                }
+                .font(.system(size: fontSize))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, 8)
             }
         }
         .padding()
@@ -198,11 +222,59 @@ struct ArchiveDetail: View {
         return parts.joined(separator: " · ")
     }
 
-    /// Bold and links in the notes show as such; headings and lists stay as text.
-    private func rendered(_ text: String) -> AttributedString {
-        if text.isEmpty { return AttributedString(a.showTranscript ? "No transcript." : "No notes.") }
-        return (try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
-            ?? AttributedString(text)
+}
+
+/// Text size of the notes and transcript in the Archive window. Settings > Archive, or ⌘+ and ⌘−.
+let archiveFontSizeKey = "archiveFontSize"
+let archiveFontSizes: ClosedRange<Double> = 11...28
+
+/// Meeting notes as Markdown: headings, lists, quotes, code and rules from `markdownBlocks`,
+/// bold, italics, code and links inside each block from SwiftUI.
+struct MarkdownView: View {
+    let text: String
+    let size: Double
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: size * 0.6) {
+            ForEach(Array(markdownBlocks(text).enumerated()), id: \.offset) { _, block in
+                view(block)
+            }
+        }
+    }
+
+    @ViewBuilder private func view(_ block: MarkdownBlock) -> some View {
+        switch block {
+        case .heading(let level, let t):
+            Text(inline(t))
+                .font(.system(size: size * [1.6, 1.35, 1.15, 1.05, 1, 1][level - 1], weight: level <= 2 ? .bold : .semibold))
+                .padding(.top, level <= 2 ? size * 0.5 : size * 0.2)
+        case .item(let marker, let indent, let t):
+            HStack(alignment: .firstTextBaseline, spacing: size * 0.4) {
+                Text(marker).foregroundStyle(.secondary).frame(minWidth: size, alignment: .trailing)
+                Text(inline(t)).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.leading, Double(indent) * size * 1.4)
+        case .quote(let t):
+            Text(inline(t))
+                .foregroundStyle(.secondary)
+                .padding(.leading, size * 0.7)
+                .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 3) }
+        case .code(let t):
+            Text(t)
+                .font(.system(size: size * 0.9, design: .monospaced))
+                .padding(size * 0.5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        case .paragraph(let t):
+            Text(inline(t)).lineSpacing(size * 0.2)
+        case .rule:
+            Divider()
+        }
+    }
+
+    private func inline(_ t: String) -> AttributedString {
+        (try? AttributedString(markdown: t, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(t)
     }
 }
 

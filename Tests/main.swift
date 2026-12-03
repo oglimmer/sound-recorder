@@ -239,4 +239,11 @@ assert(parseCalendarReply(#"{"is_error":false,"result":"{\"error\":\"no tool\"}"
 assert(parseCalendarReply(#"{"is_error":true,"result":"Not logged in"}"#) == .problem("Not logged in"))
 assert(parseCalendarReply("") == .problem("Claude gave no answer."))
 if case .problem = parseCalendarReply(#"{"is_error":false,"result":"I could not do that."}"#) {} else { fatalError("prose must fail") }
+
+// Markdown blocks for the Archive window.
+let md = markdownBlocks("# Title\n\nSome **bold**\ntext.\n\n## Action items\n- [ ] Oli: send it\n  - sub\n2. two\n> quote\n---\n```\ncode  here\n```")
+assert(md == [.heading(level: 1, text: "Title"), .paragraph("Some **bold**\ntext."), .heading(level: 2, text: "Action items"),
+              .item(marker: "•", indent: 0, text: "☐ Oli: send it"), .item(marker: "•", indent: 1, text: "sub"),
+              .item(marker: "2.", indent: 0, text: "two"), .quote("quote"), .rule, .code("code  here")], "\(md)")
+assert(markdownBlocks("#hashtag") == [.paragraph("#hashtag")])
 print("archive checks ok")
