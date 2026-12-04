@@ -4,6 +4,7 @@ Usage: sr-transcribe <file.wav> [--language English] [--words words.txt] [--clau
        sr-transcribe <file.txt> --claude /path/to/claude   (only fix names and terms in a transcript)
        sr-transcribe <file.txt> --summary --claude /path/to/claude   (write meeting notes to <file>.summary.md)
        sr-transcribe <file.txt> --edit "<what to change>" --claude /path/to/claude   (change the transcript as asked)
+       sr-transcribe <file.txt> --ask "<question>" --answer out.md --claude /path/to/claude   (answer from the text)
        sr-transcribe --info   (prints the model and where it is stored, as JSON)
 
 Writes <file>.txt. Prints short status lines for the Sound Recorder log. A line that starts
@@ -16,7 +17,10 @@ The text goes to Claude (Anthropic); see docs/decisions/0005-*.md.
 --summary: Claude writes meeting notes (summary, decisions, action items) from a transcript.
 --summary-prompt: use this text instead of the built-in prompt (--default-summary-prompt prints it).
 --edit: Claude changes the transcript as the user asks (exact replacements only). The old text is
-kept as <file>.original.txt. Used before a meeting goes to the archive.
+kept as <file>.original.txt. Used before a meeting goes to the archive, and in the archive.
+--also: more files for --edit and --ask, for example the meeting notes. --edit changes them too.
+--ask: Claude answers a question from the transcript (and --also files) and writes the answer to
+--answer. No file changes.
 
 A speaker model splits the audio by voice: "Speaker 1", "Speaker 2", ... (up to 8). If
 <file>.tracks/tracks.json exists (the app recorded the microphone too), the microphone track is
@@ -413,16 +417,20 @@ def info() -> None:
                                   "downloaded": path is not None, "bytes": size}]}))
 
 
-EDIT_PROMPT = """You change a meeting transcript the way the user asks. You get the user's \
-request and the transcript.
+EDIT_PROMPT = """You change a meeting transcript, and sometimes its meeting notes, the way the \
+user asks. You get the user's request and the documents. Each document starts with a line \
+"=== <file name> ===". That line is not part of the document.
 
 Give the changes as exact replacements:
-- "old" is a piece of the transcript, copied exactly (same spelling, case and spaces).
+- "old" is a piece of a document, copied exactly (same spelling, case and spaces). Never \
+include a "=== ... ===" line.
 - "new" is the text that goes in its place. "" deletes it. To delete whole lines, include the \
 line break at the end of "old".
-- Each change replaces every place where "old" occurs. Make "old" long enough that it matches \
-only the places you mean (for a name, add the words around it when the name is also part of other words).
-- Change only what the request asks for. Keep the "[mm:ss] Label:" form of each line.
+- Each change replaces every place where "old" occurs, in every document. Make "old" long \
+enough that it matches only the places you mean (for a name, add the words around it when the \
+name is also part of other words). A name fix usually needs a change for each spelling and \
+form, in the transcript and in the notes.
+- Change only what the request asks for. In the transcript, keep the "[mm:ss] Label:" form of each line.
 - If the request cannot be done with replacements, or nothing needs a change, give no changes \
 and say why in "note"."""
 EDIT_SCHEMA = {
@@ -451,36 +459,82 @@ def apply_changes(text: str, changes) -> tuple[str, list[tuple[str, str, int]]]:
     return text, applied
 
 
-def edit_file(txt: Path, claude: str, request: str, words: list[str]) -> None:
-    """Changes the transcript as the user asks. Keeps the old text in <file>.original.txt. Exits non-zero on failure."""
-    say("Changing the transcript with Claude...")
+def documents(files: list[Path]) -> str:
+    """The files for Claude, each after a "=== <name> ===" line."""
+    return "\n\n".join(f"=== {f.name} ===\n{f.read_text(encoding='utf-8')}" for f in files)
+
+
+def edit_file(txt: Path, claude: str, request: str, words: list[str], also: list[Path] | None = None) -> None:
+    """Changes the transcript (and the `also` files) as the user asks. Keeps the old text of each
+    changed file in <file>.original<suffix>. Exits non-zero on failure."""
+    files = [txt] + [f for f in (also or []) if f.is_file()]
+    say("Changing the text with Claude...")
     t = time.perf_counter()
-    text = txt.read_text(encoding="utf-8")
+    texts = [f.read_text(encoding="utf-8") for f in files]
     known = ", ".join(words) if words else "(none)"
     cmd = [claude, "-p", "--model", FIX_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
            "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(EDIT_SCHEMA),
            "--system-prompt", EDIT_PROMPT,
-           f"The user's request:\n{request}\n\nKnown words: {known}\n\nThe transcript follows on stdin."]
+           f"The user's request:\n{request}\n\nKnown words: {known}\n\nThe documents follow on stdin."]
     with tempfile.TemporaryDirectory() as empty:
-        r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+        r = subprocess.run(cmd, input=documents(files), capture_output=True, text=True, cwd=empty, timeout=900)
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError:
-        sys.exit(f"Problem: Claude could not change the transcript. ({(r.stderr or r.stdout).strip()[:300] or r.returncode})")
+        sys.exit(f"Problem: Claude could not change the text. ({(r.stderr or r.stdout).strip()[:300] or r.returncode})")
     data = out.get("structured_output")
     if out.get("is_error") or not isinstance(data, dict):
-        sys.exit(f"Problem: Claude could not change the transcript. ({str(out.get('result') or out.get('subtype'))[:300]})")
-    new, applied = apply_changes(text, data.get("changes", []))
+        sys.exit(f"Problem: Claude could not change the text. ({str(out.get('result') or out.get('subtype'))[:300]})")
     if data.get("note"):
         say(f"Claude: {data['note']}")
-    if applied:
-        original = txt.with_suffix(".original.txt")
+    total = 0
+    for f, text in zip(files, texts):
+        new, applied = apply_changes(text, data.get("changes", []))
+        if not applied:
+            continue
+        original = f.with_suffix(".original" + f.suffix)
         if not original.exists():  # a second edit keeps the first original
             original.write_text(text, encoding="utf-8")
-        write_text(txt, new)
-    say(f"Claude changed {sum(n for _, _, n in applied)} places in {time.perf_counter() - t:.0f} s:")
-    for old, new_, n in applied:
-        say(f"  {old.strip()[:80]!r} -> {new_.strip()[:80]!r} ({n}x)")
+        write_text(f, new)
+        total += sum(n for _, _, n in applied)
+        say(f"{f.name}:")
+        for old, new_, n in applied:
+            say(f"  {old.strip()[:80]!r} -> {new_.strip()[:80]!r} ({n}x)")
+    say(f"Claude changed {total} places in {time.perf_counter() - t:.0f} s")
+
+
+ASK_PROMPT = """You answer a question about one meeting. You get the question and the meeting's \
+documents: the transcript, and the meeting notes if there are any. Each document starts with a \
+line "=== <file name> ===".
+
+- Answer from the documents only. If they do not have the answer, say so.
+- Speaker labels such as "Speaker 1" are not names. "Me" is the person who recorded the meeting.
+- Answer in the language of the question. Use Markdown. Keep it short: lead with the answer.
+- Give the answer only: no text before or after it, no code fence."""
+
+
+def ask_file(txt: Path, claude: str, question: str, answer: Path, also: list[Path] | None = None) -> None:
+    """Writes Claude's answer to `question` about the transcript (and the `also` files) to `answer`.
+    Changes no other file. Exits non-zero on failure."""
+    files = [txt] + [f for f in (also or []) if f.is_file()]
+    say("Asking Claude...")
+    t = time.perf_counter()
+    cmd = [claude, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+           "--no-session-persistence", "--output-format", "json", "--system-prompt", ASK_PROMPT,
+           f"{meeting_facts(txt, txt.read_text(encoding='utf-8'))}\n\nThe question:\n{question}\n\n"
+           "The documents follow on stdin."]
+    with tempfile.TemporaryDirectory() as empty:
+        r = subprocess.run(cmd, input=documents(files), capture_output=True, text=True, cwd=empty, timeout=900)
+    try:
+        out = json.loads(r.stdout)
+    except json.JSONDecodeError:
+        sys.exit(f"Problem: Claude could not answer. ({(r.stderr or r.stdout).strip()[:300] or r.returncode})")
+    text = str(out.get("result") or "").strip()
+    if out.get("is_error") or not text:
+        sys.exit(f"Problem: Claude could not answer. ({str(out.get('result') or out.get('subtype'))[:300]})")
+    text = re.sub(r"^```(?:markdown|md)?\n(.*)\n```$", r"\1", text, flags=re.S)
+    answer.write_text(text + "\n", encoding="utf-8")
+    say(f"Answer in {time.perf_counter() - t:.0f} s")
 
 
 def main() -> None:
@@ -494,6 +548,10 @@ def main() -> None:
     ap.add_argument("--summary-prompt", help="instructions for the summary, instead of the built-in ones")
     ap.add_argument("--default-summary-prompt", action="store_true", help="print the built-in summary instructions")
     ap.add_argument("--edit", help="with a .txt file and --claude: change the transcript as this text asks")
+    ap.add_argument("--also", type=Path, action="append", default=[],
+                    help="with --edit or --ask: another file of the meeting, such as notes.md (repeatable)")
+    ap.add_argument("--ask", help="with a .txt file and --claude: answer this question from the text")
+    ap.add_argument("--answer", type=Path, help="with --ask: write the answer to this file")
     a = ap.parse_args()
     if a.info:
         return info()
@@ -508,8 +566,12 @@ def main() -> None:
     if a.wav.suffix == ".txt":
         if not a.claude:
             ap.error("a .txt file needs --claude")
+        if a.ask and a.ask.strip():
+            if not a.answer:
+                ap.error("--ask needs --answer")
+            return ask_file(a.wav, a.claude, a.ask.strip(), a.answer, a.also)
         if a.edit and a.edit.strip():
-            return edit_file(a.wav, a.claude, a.edit.strip(), words)
+            return edit_file(a.wav, a.claude, a.edit.strip(), words, a.also)
         if a.summary:
             return summarize_file(a.wav, a.claude, words, (a.summary_prompt or "").strip() or None)
         return fix_file(out, a.claude, words, a.words)

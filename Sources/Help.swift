@@ -13,13 +13,13 @@ struct HelpView: View {
                 step("record.circle", "1. Recording") {
                     para("The app records the sound of one output device (for example your headset) or one app. It uses catap, which listens to the sound before it reaches the speaker. Other apps keep playing as usual.")
                     para("With a microphone picked, the app also records your own voice. The microphone is shared, so Zoom or Meet keep using it. Use headphones: with speakers, the microphone also hears the others.")
-                    para("Click Stop to finish. The app saves a WAV file in \(tildePath(outputDir.path)).")
+                    para("Click the red button at the bottom of the sidebar, or press Command-R, to start and to stop. The app saves a WAV file in \(tildePath(outputDir.path)).")
                 }
 
                 step("waveform", "2. After Stop") {
                     para("With a microphone, the app keeps two tracks (the others, and you) in a .tracks folder and mixes them into one WAV file.")
                     para("Trim silence cuts silent parts at the start and the end.")
-                    para("You can record the next meeting at once. Each recording goes to the list under the record bar and waits its turn. The app works on one at a time, also while you record. If you quit the app, it continues at the next start.")
+                    para("You can record the next meeting at once. Each recording goes to Recordings in the sidebar and waits its turn. The app works on one at a time, also while you record. If you quit the app, it continues at the next start.")
                 }
 
                 step("text.bubble", "3. Transcript") {
@@ -29,8 +29,10 @@ struct HelpView: View {
                 }
 
                 step("archivebox", "Archive") {
-                    para("Click the archive box on a recording to keep it for the long term. Give it a name. If your Google Calendar has an event at the time of the recording, Claude puts its title in the name field (Settings > Archive). A prompt for Claude can fix the transcript first, for example \"Write Jon as John\". Claude writes meeting notes if there are none. The audio goes to the Trash.")
-                    para("Window > Meeting Archive (Shift-Command-A) searches all archived meetings. Copy Prompt for Claude Code gives Claude Code what it needs to search the archive and answer your questions.")
+                    para("To keep a recording for the long term, select it and click Move to Archive. Give it a name. If your Google Calendar has an event at the time of the recording, Claude puts its title in the name field (Settings > Archive). A prompt for Claude can fix the transcript first, for example \"Write Jon as John\". Claude writes meeting notes if there are none. The audio goes to the Trash. A recording you do not want to keep: click Move to Trash. The audio, transcript and notes go to the Trash.")
+                    para("Archive in the sidebar lists all archived meetings. The search field searches their names, notes and transcripts. Copy Prompt for Claude Code gives Claude Code what it needs to search the archive and answer your questions.")
+                    para("To work on one meeting, select it and click Ask Claude. Ask a Question: Claude answers from the transcript and notes, and no file changes. You can copy the answer, or add it to the end of the notes. Change the Text: Claude changes the transcript and the notes, for example \"Write Jon as John.\" The old text of each file is kept as .original.")
+                    para("To find a word in the notes or the transcript, press ⌘F. ⌘G finds the next one, ⇧⌘G the one before. Esc closes the find bar.")
                 }
 
                 step("list.bullet", "4. Word list") {
@@ -50,8 +52,8 @@ struct HelpView: View {
                 }
 
                 step("doc.text", "7. Summary") {
-                    para("After the transcript, click Summary, or turn on \"Write meeting notes with Claude\" to get them every time. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
-                    para("They are saved next to the transcript as <name>.summary.md and open when they are done. A second click opens them again. The transcript text goes to Claude.")
+                    para("After the transcript, select the recording and click Write Notes, or turn on \"Write meeting notes with Claude\" to get them every time. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
+                    para("They are saved next to the transcript as <name>.summary.md and show next to the transcript when they are done. The transcript text goes to Claude.")
                 }
 
                 step("gearshape", "On this Mac") {
@@ -64,7 +66,7 @@ struct HelpView: View {
                 step("exclamationmark.triangle", "If something goes wrong") {
                     para("A recording with only silence: allow Sound Recorder in System Settings > Privacy & Security > Screen & System Audio Recording, then restart the app.")
                     para("No voice from the microphone: allow Sound Recorder in System Settings > Privacy & Security > Microphone.")
-                    para("Any other problem shows in red at the bottom of the window. Choose Window > Log for the details.")
+                    para("Any other problem shows in red at the bottom of the sidebar. Choose Window > Log for the details.")
                 }
             }
             .padding(24)

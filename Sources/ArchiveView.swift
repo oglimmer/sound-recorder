@@ -1,33 +1,40 @@
 import AppKit
 import SwiftUI
 
-/// The meetings in the archive folder, and the Archive window's selection and search.
+/// The meetings in the archive folder, and the search over them. The selection is Recorder.selection.
 /// UI state lives here, not in @State (see the note on Recorder).
 @MainActor
 final class ArchiveStore: ObservableObject {
     @Published private(set) var entries: [ArchiveEntry] = []
     @Published var query = ""
-    @Published var selection: String?
-    /// false = show the notes, true = the transcript.
+    /// false = show the notes, true = the transcript. For recordings and meetings alike.
     @Published var showTranscript = false
     /// The meeting the Rename sheet is open for, and the name typed there.
     @Published var renaming: ArchiveEntry?
     @Published var newName = ""
+    /// The meeting the Ask Claude sheet is open for, and its state. See AskClaude.swift.
+    @Published var asking: ArchiveEntry?
+    @Published var askMode: AskMode = .ask
+    @Published var askText = ""
+    /// The question the answer is for (askText can change after).
+    @Published var askQuestion = ""
+    @Published var askBusy = false
+    @Published var askAnswer: String?
+    /// What Claude changed, after Change the Text.
+    @Published var askResult: String?
+    @Published var askProblem: String?
+    @Published var answerAdded = false
     /// Shows "Copied" for a moment after Copy Prompt.
     @Published var copied = false
 
     var results: [ArchiveEntry] { entries.filter { archiveMatches($0, query) } }
-    var selected: ArchiveEntry? { entries.first { $0.id == selection } }
 
     /// Reads the archive folder again, off the main thread.
     func reload() {
         let dir = archiveDir()
         Task.detached {
             let entries = loadArchive(dir)
-            await MainActor.run {
-                self.entries = entries
-                if !entries.contains(where: { $0.id == self.selection }) { self.selection = entries.first?.id }
-            }
+            await MainActor.run { self.entries = entries }
         }
     }
 
@@ -50,94 +57,34 @@ final class ArchiveStore: ObservableObject {
         renaming = e
     }
 
-    /// Changes the name in meeting.json and the folder name.
-    func rename(_ e: ArchiveEntry, to name: String) {
+    /// Changes the name in meeting.json and the folder name. Returns the folder after the change.
+    @discardableResult
+    func rename(_ e: ArchiveEntry, to name: String) -> URL {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard !name.isEmpty else { return e.folder }
+        var folder = e.folder
         var meta = e.meta
         meta.name = name
         let fm = FileManager.default
         do {
             try ArchiveMeta.encoder.encode(meta).write(to: e.folder.appendingPathComponent("meeting.json"))
             let wanted = archiveFolderName(name: name, start: meta.start)
-            var folder = e.folder
             if wanted != e.folder.lastPathComponent {
-                folder = freeFolder(in: e.folder.deletingLastPathComponent(), wanted)
-                try fm.moveItem(at: e.folder, to: folder)
+                let target = freeFolder(in: e.folder.deletingLastPathComponent(), wanted)
+                try fm.moveItem(at: e.folder, to: target)
+                folder = target
             }
-            selection = folder.path
         } catch {
             NSSound.beep()
         }
         reload()
+        return folder
     }
 
     /// To the Trash, so it can come back.
     func trash(_ e: ArchiveEntry) {
         try? FileManager.default.trashItem(at: e.folder, resultingItemURL: nil)
         reload()
-    }
-}
-
-struct ArchiveView: View {
-    @ObservedObject var a: ArchiveStore
-    @AppStorage(archiveFontSizeKey) private var fontSize = 15.0
-
-    var body: some View {
-        NavigationSplitView {
-            List(a.results, selection: $a.selection) { e in
-                ArchiveRow(e: e, query: a.query).tag(e.id)
-            }
-            .searchable(text: $a.query, placement: .sidebar, prompt: "Search names, notes, transcripts")
-            .overlay {
-                if a.results.isEmpty {
-                    Text(a.entries.isEmpty
-                         ? "No meetings yet. In the Recordings list, click the archive box to move a meeting here."
-                         : "No meeting matches.")
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding()
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 300)
-        } detail: {
-            if let e = a.selected {
-                ArchiveDetail(a: a, e: e)
-            } else {
-                Text("Pick a meeting.").foregroundStyle(.secondary)
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                ControlGroup {
-                    Button { fontSize = max(archiveFontSizes.lowerBound, fontSize - 1) } label: {
-                        Label("Smaller Text", systemImage: "textformat.size.smaller")
-                    }
-                    .keyboardShortcut("-")
-                    .help("Smaller text (⌘−)")
-                    Button { fontSize = min(archiveFontSizes.upperBound, fontSize + 1) } label: {
-                        Label("Bigger Text", systemImage: "textformat.size.larger")
-                    }
-                    .keyboardShortcut("+")
-                    .help("Bigger text (⌘+)")
-                }
-                Button(action: a.copyPrompt) {
-                    Label(a.copied ? "Copied" : "Copy Prompt for Claude Code", systemImage: a.copied ? "checkmark" : "doc.on.clipboard")
-                }
-                .help("Copies a text that tells Claude Code where the archive is and how to search it. Paste it in Claude Code, then ask your question. Claude Code may ask for access to the folder.")
-                Button {
-                    let dir = archiveDir()
-                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    NSWorkspace.shared.open(dir)
-                } label: { Label("Open Archive Folder", systemImage: "folder") }
-                    .help("Open the archive folder in Finder")
-                Button(action: a.reload) { Label("Reload", systemImage: "arrow.clockwise") }
-                    .help("Read the archive folder again")
-            }
-        }
-        .sheet(item: $a.renaming) { e in RenameSheet(a: a, e: e) }
-        .frame(minWidth: 780, minHeight: 480)
-        .onAppear(perform: a.reload)
     }
 }
 
@@ -160,71 +107,7 @@ struct ArchiveRow: View {
     }
 }
 
-struct ArchiveDetail: View {
-    @ObservedObject var a: ArchiveStore
-    let e: ArchiveEntry
-    @AppStorage(archiveFontSizeKey) private var fontSize = 15.0
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(e.meta.name).font(.title2).textSelection(.enabled)
-            Text(facts).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            if let p = e.meta.editPrompt {
-                Text("Changed before archiving: \(p)").font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            }
-            HStack {
-                Picker("Show", selection: $a.showTranscript) {
-                    Text("Notes").tag(false)
-                    Text("Transcript").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                .help("Show the meeting notes or the full transcript")
-                Spacer()
-                Button("Rename…") { a.askRename(e) }
-                    .help("Give this meeting a new name. The folder name changes too.")
-                Button("Open") { NSWorkspace.shared.open(a.showTranscript ? e.transcriptFile : e.notesFile) }
-                    .help("Open in the default app for the file")
-                Button { NSWorkspace.shared.activateFileViewerSelecting([e.folder]) } label: { Image(systemName: "folder") }
-                    .help("Show in Finder")
-                    .accessibilityLabel("Show in Finder")
-                Button { a.trash(e) } label: { Image(systemName: "trash") }
-                    .help("Move this meeting to the Trash")
-                    .accessibilityLabel("Move this meeting to the Trash")
-            }
-            Divider()
-            ScrollView {
-                Group {
-                    let text = a.showTranscript ? e.transcript : e.notes
-                    if text.isEmpty {
-                        Text(a.showTranscript ? "No transcript." : "No notes.").foregroundStyle(.secondary)
-                    } else if a.showTranscript {
-                        Text(text).lineSpacing(fontSize * 0.25)
-                    } else {
-                        MarkdownView(text: text, size: fontSize)
-                    }
-                }
-                .font(.system(size: fontSize))
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.trailing, 8)
-            }
-        }
-        .padding()
-    }
-
-    private var facts: String {
-        var parts = [e.meta.start.formatted(date: .complete, time: .shortened)]
-        if let m = e.meta.minutes { parts.append("\(m) min") }
-        if !e.meta.speakers.isEmpty { parts.append(e.meta.speakers.joined(separator: ", ")) }
-        if !e.meta.source.isEmpty { parts.append(e.meta.source) }
-        return parts.joined(separator: " · ")
-    }
-
-}
-
-/// Text size of the notes and transcript in the Archive window. Settings > Archive, or ⌘+ and ⌘−.
+/// Text size of the notes and transcript in the archive and on the Document page. Settings > Archive, or ⌘+ and ⌘−.
 let archiveFontSizeKey = "archiveFontSize"
 let archiveFontSizes: ClosedRange<Double> = 11...28
 
@@ -279,6 +162,7 @@ struct MarkdownView: View {
 }
 
 struct RenameSheet: View {
+    @ObservedObject var r: Recorder
     @ObservedObject var a: ArchiveStore
     let e: ArchiveEntry
 
@@ -291,7 +175,8 @@ struct RenameSheet: View {
                 Button("Cancel") { a.renaming = nil }.keyboardShortcut(.cancelAction)
                     .help("Keep the old name (Esc)")
                 Button("Rename") {
-                    a.rename(e, to: a.newName)
+                    // The folder name changes, so the sidebar selection follows it.
+                    r.selection = .meeting(a.rename(e, to: a.newName).path)
                     a.renaming = nil
                 }
                 .keyboardShortcut(.defaultAction)

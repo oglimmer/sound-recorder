@@ -76,7 +76,10 @@ final class Recorder: ObservableObject {
     /// Recordings after Stop, oldest first. One job at a time is mixed, trimmed and transcribed,
     /// so the next recording can start at once. Saved, so the queue goes on after a restart.
     @Published var jobs: [Job] = Recorder.loadJobs() {
-        didSet { if let data = try? JSONEncoder().encode(jobs) { UserDefaults.standard.set(data, forKey: "jobs") } }
+        didSet {
+            if let data = try? JSONEncoder().encode(jobs) { UserDefaults.standard.set(data, forKey: "jobs") }
+            loadJobText()
+        }
     }
     /// Jobs that Claude writes meeting notes for now (the Summary button).
     @Published var summarizing: Set<UUID> = []
@@ -91,7 +94,7 @@ final class Recorder: ObservableObject {
     @Published var calendarBusy = false
     /// The lookup that belongs to the open sheet. An older one that ends late is ignored.
     private var calendarLookup = UUID()
-    /// The meetings in the archive folder, for the Archive window.
+    /// The meetings in the archive folder, for the Archive list in the sidebar.
     let archive = ArchiveStore()
     /// A job runs now. Only one at a time: the speech models need most of the GPU memory.
     private var working = false
@@ -101,8 +104,14 @@ final class Recorder: ObservableObject {
     @Published var defaultSummaryPrompt = ""
     /// What went wrong last, shown in red in the record bar. nil = no problem.
     @Published var problem: String?
-    /// Set to true to open the log window (ContentView opens it and resets this).
+    /// Set to true to open the log window (MainView opens it and resets this).
     @Published var showLog = false
+    /// What the sidebar of the main window has selected.
+    @Published var selection: SidebarItem? = .recorder {
+        didSet { loadJobText() }
+    }
+    /// The transcript and notes of the selected recording, read once, not on each redraw.
+    @Published private(set) var jobText: JobText?
     /// What is being recorded, for the status line.
     @Published var recordingLabel = ""
     // UI selection lives here, not in @State: @State is a macro whose plugin ships only with full Xcode, not the Command Line Tools (brew builds).
@@ -149,6 +158,18 @@ final class Recorder: ObservableObject {
         refreshModels()
         refreshClaude()
         refreshSummaryPrompt()
+    }
+
+    /// Reloads devices, apps and microphones, and picks the user's saved choices again.
+    func reloadSources() {
+        refresh()
+        let saved = UserDefaults.standard
+        let device = saved.string(forKey: "deviceUID") ?? ""
+        deviceUID = devices.contains { $0.uid == device } ? device : devices.first?.uid ?? ""
+        let app = saved.string(forKey: "app") ?? ""
+        self.app = apps.contains(app) ? app : apps.first ?? ""
+        let mic = saved.string(forKey: "micUID") ?? ""
+        micUID = mics.contains { $0.uid == mic } ? mic : ""
     }
 
     func refreshSummaryPrompt() {
@@ -444,6 +465,8 @@ final class Recorder: ObservableObject {
                 self.archiving.remove(id)
                 if let folder {
                     self.addLog(tag + "Moved to the archive: \(folder.path)\n")
+                    // The meeting takes the recording's place in the sidebar.
+                    if self.selection == .job(id) { self.selection = .meeting(folder.path) }
                     self.jobs.removeAll { $0.id == id }
                     self.archive.reload()
                 } else if let i = self.jobs.firstIndex(where: { $0.id == id }) {
@@ -452,6 +475,27 @@ final class Recorder: ObservableObject {
                 }
             }
         }
+    }
+
+    /// Moves a finished job's files (audio, tracks, transcript, notes) to the Trash and takes it off
+    /// the list. For recordings not worth keeping. The Trash, not a delete, so they can come back.
+    func trashJob(_ id: UUID) {
+        guard let job = jobs.first(where: { $0.id == id }), job.finished,
+              !archiving.contains(id), !summarizing.contains(id) else { return }
+        let fm = FileManager.default
+        var files = [job.file, job.tracks, job.transcriptFile, job.summaryFile]
+        if let txt = job.transcript {
+            files += [txt, txt.deletingPathExtension().appendingPathExtension("original.txt")]
+        }
+        let tag = "[\(job.file.deletingPathExtension().lastPathComponent)] "
+        for f in Set(files) where fm.fileExists(atPath: f.path) {
+            do { try fm.trashItem(at: f, resultingItemURL: nil) } catch {
+                addLog(tag + "Could not move \(f.lastPathComponent) to the Trash: \(error.localizedDescription)\n")
+            }
+        }
+        addLog(tag + "Moved the recording to the Trash\n")
+        if selection == .job(id) { selection = .recorder }
+        jobs.removeAll { $0.id == id }
     }
 
     /// The work of moveToArchive, off the main thread. Returns the meeting folder, or a problem.
@@ -597,7 +641,20 @@ final class Recorder: ObservableObject {
         return j
     }
 
-    /// Opens the job's meeting notes. Claude writes them first if they are not there yet.
+    /// Reads the selected recording's files again when the selection or the files change.
+    private func loadJobText() {
+        guard case .job(let id) = selection, let job = jobs.first(where: { $0.id == id }) else {
+            if jobText != nil { jobText = nil }
+            if case .job = selection { selection = .recorder }
+            return
+        }
+        let key = JobText.Key(id: id, notesFile: job.summary, transcriptFile: job.transcript, state: job.state)
+        if jobText?.key == key { return }
+        func read(_ url: URL?) -> String? { url.flatMap { try? String(contentsOf: $0, encoding: .utf8) } }
+        jobText = JobText(key: key, notes: read(job.summary), transcript: read(job.transcript))
+    }
+
+    /// Claude writes the job's meeting notes. If the job is still selected, its notes show.
     /// Can run while another job is transcribed: Claude runs off this Mac.
     func summary(_ id: UUID) {
         guard let job = jobs.first(where: { $0.id == id }), let txt = job.transcript,
@@ -605,7 +662,7 @@ final class Recorder: ObservableObject {
         let dest = job.summaryFile
         if FileManager.default.fileExists(atPath: dest.path) {
             if job.summary != dest { update({ var j = job; j.summary = dest; return j }()) }
-            NSWorkspace.shared.open(dest)
+            if selection == .job(id) { archive.showTranscript = false }
             return
         }
         summarizing.insert(id)
@@ -619,7 +676,7 @@ final class Recorder: ObservableObject {
                     self.jobs[i].problem = problem
                 } else {
                     self.jobs[i].summary = dest
-                    NSWorkspace.shared.open(dest)
+                    if self.selection == .job(id) { self.archive.showTranscript = false }
                 }
             }
         }
@@ -669,53 +726,41 @@ final class Recorder: ObservableObject {
     }
 }
 
+/// The "New Recording" page: where to record from and what happens after Stop.
+/// The record button itself is at the bottom of the sidebar, so it is there on every page.
 struct ContentView: View {
     @ObservedObject var r: Recorder
-    @Environment(\.openWindow) private var openWindow
     @AppStorage("trimSilence") private var trim = true
     @AppStorage("transcribe") private var transcribe = true
     @AppStorage("fixWithClaude") private var fixWithClaude = true
     @AppStorage("trashAudio") private var trashAudio = false
     @AppStorage("autoSummary") private var autoSummary = false
-    // Only one model for now; the picker shows which one and where it is. sr-transcribe does not read this yet.
-    @AppStorage("modelID") private var modelID = ""
 
     /// Only a running recording locks the settings. Jobs in the queue keep the settings they had at Stop.
     private var busy: Bool { r.running != nil }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Form {
-                if catapPath == nil {
-                    Section {
-                        Text("catap is not installed, so nothing can be recorded. Install it in Terminal with: uv tool install catap")
-                            .foregroundStyle(.red)
-                            .textSelection(.enabled)
-                    }
+        Form {
+            if catapPath == nil {
+                Section {
+                    Text("catap is not installed, so nothing can be recorded. Install it in Terminal with: uv tool install catap")
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
                 }
-                sourceSection
-                afterSection
             }
-            .formStyle(.grouped)
-            .scrollDisabled(true)
-            .fixedSize(horizontal: false, vertical: true)
-
-            Divider()
-            RecordBar(r: r, toggle: toggle, canRecord: canRecord)
-            if !r.jobs.isEmpty {
-                Divider()
-                JobList(r: r)
+            sourceSection
+            afterSection
+            Section {
+                Text("Recordings save to \(tildePath(outputDir.path)). Click the red button at the bottom of the sidebar, or press ⌘R.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
             }
         }
-        .frame(width: 480)
-        .onAppear(perform: refresh)
-        .sheet(item: $r.archiveSheet) { job in ArchiveSheet(r: r, job: job) }
-        .onChange(of: r.showLog) { _, show in
-            if show { openWindow(id: "log"); r.showLog = false }
-        }
-        .onChange(of: r.models) { _, models in
-            if !models.contains(where: { $0.id == modelID }) { modelID = models.first?.id ?? "" }
-        }
+        .formStyle(.grouped)
+        .frame(maxWidth: 620)
+        .frame(maxWidth: .infinity)
+        // Runs again each time this page shows. Not while recording: the pickers are locked then.
+        .onAppear { if r.running == nil { refresh() } }
     }
 
     private var sourceSection: some View {
@@ -795,20 +840,7 @@ struct ContentView: View {
         .disabled(busy)
     }
 
-    private var canRecord: Bool {
-        catapPath != nil && (r.mode == 0 ? !r.deviceUID.isEmpty : !r.app.isEmpty)
-    }
-
-    private func refresh() {
-        r.refresh()
-        let saved = UserDefaults.standard
-        let device = saved.string(forKey: "deviceUID") ?? ""
-        r.deviceUID = r.devices.contains { $0.uid == device } ? device : r.devices.first?.uid ?? ""
-        let app = saved.string(forKey: "app") ?? ""
-        r.app = r.apps.contains(app) ? app : r.apps.first ?? ""
-        let mic = saved.string(forKey: "micUID") ?? ""
-        r.micUID = r.mics.contains { $0.uid == mic } ? mic : ""
-    }
+    private func refresh() { r.reloadSources() }
 
     /// A picker binding that also saves the user's pick for the next app start.
     private func remembered(_ key: ReferenceWritableKeyPath<Recorder, String>, _ name: String) -> Binding<String> {
@@ -817,232 +849,6 @@ struct ContentView: View {
             UserDefaults.standard.set($0, forKey: name)
         })
     }
-
-    private func toggle() {
-        if r.running != nil { return r.stop() }
-        let source: [String], label: String
-        if r.mode == 0, let d = r.devices.first(where: { $0.uid == r.deviceUID }) {
-            (source, label) = (["--device", d.uid], d.name)
-        } else if r.mode == 1 {
-            (source, label) = ([r.app], r.app)
-        } else { return }
-        let mic = r.micUID
-        Task {
-            if !mic.isEmpty, !(await micPermission()) {
-                r.problem = MicError.noPermission.errorDescription
-                return
-            }
-            r.start(source: source, label: label, trim: trim, transcribe: transcribe,
-                    fix: fixWithClaude && r.claudeReady, summarize: autoSummary && r.claudeReady,
-                    trashAudio: trashAudio, micUID: mic)
-        }
-    }
-}
-
-/// The bottom bar: the record button, the time, what is happening, and the results.
-struct RecordBar: View {
-    @ObservedObject var r: Recorder
-    let toggle: () -> Void
-    let canRecord: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var recording: Bool { r.running != nil }
-
-    var body: some View {
-        HStack(spacing: 14) {
-            Button(action: toggle) {
-                ZStack {
-                    Circle().strokeBorder(.secondary.opacity(0.5), lineWidth: 2)
-                    if recording {
-                        RoundedRectangle(cornerRadius: 4).fill(.red).frame(width: 16, height: 16)
-                    } else {
-                        Circle().fill(canRecord ? Color.red : Color.secondary.opacity(0.4)).padding(6)
-                    }
-                }
-                .frame(width: 42, height: 42)
-                .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.defaultAction)
-            .disabled(!recording && !canRecord)
-            .accessibilityLabel(recording ? "Stop" : "Record")
-            .help(recording ? "Stop and save (Return)" : "Record (Return)")
-
-            VStack(alignment: .leading, spacing: 2) {
-                if recording {
-                    TimelineView(.periodic(from: r.started, by: 1)) { ctx in
-                        let secs = ctx.date.timeIntervalSince(r.started)
-                        HStack(spacing: 8) {
-                            Circle().fill(.red).frame(width: 8, height: 8)
-                                .opacity(reduceMotion || Int(secs) % 2 == 0 ? 1 : 0.25)
-                            Text(Duration.seconds(secs).formatted(.time(pattern: .minuteSecond)))
-                                .font(.system(size: 26, weight: .light).monospacedDigit())
-                        }
-                    }
-                }
-                status
-            }
-
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .background(.bar)
-    }
-
-    @ViewBuilder private var status: some View {
-        Group {
-            if let problem = r.problem {
-                Text(problem).foregroundStyle(.red)
-            } else if recording {
-                Text("Recording \(r.recordingLabel)").foregroundStyle(.secondary)
-            } else {
-                Text("Saves to ~/Music/Sound Recorder").foregroundStyle(.secondary)
-            }
-        }
-        .lineLimit(2)
-        .truncationMode(.middle)
-        .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-/// The recordings after Stop, newest first: what happens to each one now, and its results.
-struct JobList: View {
-    @ObservedObject var r: Recorder
-    @Environment(\.openWindow) private var openWindow
-    private static let rowHeight: CGFloat = 46
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("Recordings").font(.headline)
-                if waiting > 0 {
-                    Text("\(waiting) waiting").font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Archive") { openWindow(id: "archive") }
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .help("Open the meeting archive (⇧⌘A)")
-                Button("Clear Finished", action: r.clearFinished)
-                    .buttonStyle(.link)
-                    .font(.caption)
-                    .disabled(!r.jobs.contains(where: \.finished))
-                    .help("Takes finished recordings off this list. The files stay.")
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 10)
-            .padding(.bottom, 4)
-            ScrollView {
-                VStack(spacing: 0) {
-                    ForEach(r.jobs.reversed()) { job in
-                        JobRow(r: r, job: job).frame(height: Self.rowHeight)
-                    }
-                }
-                .padding(.horizontal, 20)
-            }
-            // A fixed height: the window takes the size of its content, and a ScrollView has none of its own.
-            .frame(height: CGFloat(min(r.jobs.count, 4)) * Self.rowHeight)
-            .padding(.bottom, 6)
-        }
-    }
-
-    private var waiting: Int { r.jobs.filter { $0.state == .waiting }.count }
-}
-
-struct JobRow: View {
-    @ObservedObject var r: Recorder
-    let job: Job
-
-    var body: some View {
-        HStack(spacing: 10) {
-            icon.frame(width: 18)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("\(job.name) · \(job.created.formatted(date: .omitted, time: .shortened))")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                status
-                    .font(.caption)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .help(job.problem ?? "")
-            }
-            Spacer(minLength: 0)
-            buttons
-        }
-    }
-
-    private var summarizing: Bool { r.summarizing.contains(job.id) }
-    private var archiving: Bool { r.archiving.contains(job.id) }
-
-    @ViewBuilder private var icon: some View {
-        switch job.state {
-        case .waiting: Image(systemName: "clock").foregroundStyle(.secondary)
-        case .working: ProgressView().controlSize(.small)
-        case .done: Image(systemName: job.problem == nil ? "checkmark.circle" : "exclamationmark.circle")
-            .foregroundStyle(job.problem == nil ? Color.green : Color.orange)
-        case .failed: Image(systemName: "xmark.circle").foregroundStyle(.red)
-        }
-    }
-
-    @ViewBuilder private var status: some View {
-        if archiving {
-            Text("Moving to the archive…").foregroundStyle(.secondary)
-        } else if summarizing {
-            Text("Writing the summary…").foregroundStyle(.secondary)
-        } else if job.state == .failed {
-            Text(job.problem ?? "Failed. Open the log for details.").foregroundStyle(.red)
-        } else if let p = job.problem {
-            Text(p).foregroundStyle(.orange)
-        } else {
-            switch job.state {
-            case .waiting: Text("Waiting").foregroundStyle(.secondary)
-            case .working: Text(job.prepared ? "Writing the transcript…" : "Mixing and trimming…").foregroundStyle(.secondary)
-            default: Text(job.transcript == nil ? "Saved" : "Transcript ready").foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    @ViewBuilder private var buttons: some View {
-        HStack(spacing: 8) {
-            if job.state == .failed {
-                iconButton("arrow.clockwise", "Try again") { r.retry(job.id) }
-            }
-            if let t = job.transcript {
-                iconButton("doc.text", "Open the transcript") { NSWorkspace.shared.open(t) }
-                if transcribePath != nil, r.claudeReady, !archiving {
-                    if summarizing {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        iconButton("list.bullet.rectangle", job.summary == nil
-                                   ? "Summary: Claude writes meeting notes (summary, decisions, action items). The transcript text goes to Claude."
-                                   : "Open the meeting notes") { r.summary(job.id) }
-                    }
-                }
-            }
-            if job.transcript != nil, job.state == .done {
-                if archiving {
-                    ProgressView().controlSize(.small)
-                } else {
-                    iconButton("archivebox", "Move to Archive: give the meeting a name, and optionally let Claude change the transcript first") {
-                        r.askArchive(job)
-                    }
-                    .disabled(summarizing)
-                }
-            }
-            iconButton("folder", "Show in Finder") {
-                let f = job.audioTrashed ? (job.transcript ?? job.file) : job.file
-                NSWorkspace.shared.activateFileViewerSelecting([f])
-            }
-        }
-    }
-
-    private func iconButton(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol) }
-            .buttonStyle(.borderless)
-            .help(label)
-            .accessibilityLabel(label)
-    }
 }
 
 @main
@@ -1050,14 +856,14 @@ struct SoundRecorderApp: App {
     @StateObject private var r = Recorder()
 
     var body: some Scene {
-        WindowGroup("Sound Recorder") { ContentView(r: r) }
-            .windowResizability(.contentSize)
+        // One window: the sidebar lists recordings and archived meetings, the detail shows the pick. See MainView.
+        Window("Sound Recorder", id: "main") { MainView(r: r) }
+            .defaultSize(width: 1040, height: 680)
             .commands {
                 HelpCommands()
-                AppCommands()
+                AppCommands(r: r)
             }
         Window("Log", id: "log") { LogView(r: r) }
-        Window("Meeting Archive", id: "archive") { ArchiveView(a: r.archive) }
         Settings { SettingsView(r: r) }
         Window("How Sound Recorder Works", id: "help") { HelpView() }
             .windowResizability(.contentSize)
@@ -1079,20 +885,42 @@ struct LogView: View {
     }
 }
 
-/// Log window and word list, in the menu bar instead of the main window.
+/// Log window, sidebar shortcuts and word list, in the menu bar.
 struct AppCommands: Commands {
+    @ObservedObject var r: Recorder
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(after: .newItem) {
             Button("Edit Word List…", action: openWordList)
         }
+        // Find in the notes or the transcript. See DocumentText.
+        CommandGroup(after: .textEditing) {
+            Section {
+                Button("Find…") { documentFind(.showFindInterface) }
+                    .keyboardShortcut("f")
+                Button("Find Next") { documentFind(.nextMatch) }
+                    .keyboardShortcut("g")
+                Button("Find Previous") { documentFind(.previousMatch) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("Use Selection for Find") { documentFind(.setSearchString) }
+                    .keyboardShortcut("e")
+            }
+        }
         CommandGroup(before: .windowList) {
             Button("Log") { openWindow(id: "log") }
                 .keyboardShortcut("l", modifiers: .command)
-            Button("Meeting Archive") { openWindow(id: "archive") }
-                .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("New Recording") { show(.recorder) }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Meeting Archive") { show(r.archive.results.first.map { .meeting($0.id) } ?? .recorder) }
+                .keyboardShortcut("2", modifiers: .command)
         }
+    }
+
+    /// Brings the main window back if it was closed, then selects the item in the sidebar.
+    private func show(_ item: SidebarItem) {
+        openWindow(id: "main")
+        r.selection = item
     }
 }
 
