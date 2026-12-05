@@ -49,28 +49,9 @@ header.top nav { margin-left: auto; display: flex; gap: 1.25rem; font-size: .937
 .cmd button:hover { background: #22344D; }
 .small { font-size: .9375rem; color: var(--ink-soft); }
 
-/* the recording strip: the one loud thing on the page */
-.strip { margin: 3.5rem 0 0; background: var(--lane); border-radius: 14px; padding: 1.5rem; box-shadow: 0 1px 0 var(--rule), 0 20px 40px -24px rgba(23,38,58,.35); }
-.strip-head { display: flex; align-items: center; gap: .6rem; font-size: .9375rem; margin-bottom: 1rem; }
-.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--rec); }
-.strip.done .dot { background: var(--rule); }
-.strip-head .time { margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-soft); }
-.lanes { position: relative; display: grid; grid-template-columns: 4.5rem 1fr; row-gap: .5rem; align-items: center; }
-.lanes .label { font-size: .875rem; font-weight: 700; }
-.lanes .label.o { color: var(--others); }
-.lanes .label.m { color: var(--me); }
-.lanes svg { width: 100%; height: 56px; display: block; }
-.playhead { position: absolute; top: -.25rem; bottom: -.25rem; width: 2px; background: var(--rec); left: 4.5rem; pointer-events: none; }
-.strip.done .playhead { opacity: 0; transition: opacity .4s; }
-
-.transcript { margin: 1.5rem 0 0; padding: 1.25rem 0 0; border-top: 1px solid var(--rule); list-style: none; font-family: var(--mono); font-size: .9375rem; line-height: 1.7; min-height: 9.5em; }
-.transcript li { display: grid; grid-template-columns: max-content 1fr; column-gap: .75rem; }
-.transcript .t { color: var(--ink-soft); }
-.transcript .who-o { color: var(--others); font-weight: 700; }
-.transcript .who-m { color: var(--me); font-weight: 700; }
-.transcript li.hidden { visibility: hidden; }
-.transcript .fixed { background: #E7DDF6; border-radius: 3px; padding: 0 .2em; }
-.file { margin: .75rem 0 0; font-size: .875rem; color: var(--ink-soft); }
+.shot { margin: 3.5rem 0 0; }
+.shot img { display: block; width: 100%; background: #2A2724; height: auto; border-radius: 12px; box-shadow: 0 1px 0 var(--rule), 0 24px 48px -24px rgba(23,38,58,.4); }
+.shot figcaption { margin: .75rem 0 0; font-size: .875rem; color: var(--ink-soft); }
 
 /* body sections */
 section.part { padding: 4.5rem 0; border-top: 1px solid var(--rule); }
@@ -98,8 +79,6 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
 @media (max-width: 720px) {
   header.top nav { display: none; }
   .split { grid-template-columns: 1fr; }
-  .lanes { grid-template-columns: 3.5rem 1fr; }
-  .playhead { left: 3.5rem; }
   .cmd { flex-direction: column; }
   .cmd button { border-left: 0; border-top: 1px solid #2E405A; padding: .75rem; }
 }
@@ -132,24 +111,9 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
     </div>
     <p class="small">Needs macOS 14.2 or later. Signed and notarized by Apple.</p>
 
-    <figure class="strip" id="strip" aria-label="Example: a call recorded on two tracks and the transcript the app writes">
-      <div class="strip-head" aria-hidden="true">
-        <span class="dot"></span>
-        <span>Weekly Sync &nbsp;/&nbsp; Zoom + MacBook microphone</span>
-        <span class="time" id="clock">00:00</span>
-      </div>
-      <div class="lanes" aria-hidden="true">
-        <span class="label o">Others</span><svg id="lane-o" viewBox="0 0 400 56" preserveAspectRatio="none"></svg>
-        <span class="label m">Me</span><svg id="lane-m" viewBox="0 0 400 56" preserveAspectRatio="none"></svg>
-        <div class="playhead" id="playhead"></div>
-      </div>
-      <ol class="transcript" id="transcript">
-        <li data-at="0.5"><span class="t">[00:01]</span><span><span class="who-o">Speaker 1:</span> Morning. Is Robin on yet?</span></li>
-        <li data-at="5.2"><span class="t">[00:05]</span><span><span class="who-m">Me:</span> Yes, here. My last call ran long.</span></li>
-        <li data-at="9.1"><span class="t">[00:09]</span><span><span class="who-o"><span class="fixed">Robin</span>:</span> No problem. Let's start with the release.</span></li>
-        <li data-at="14.3"><span class="t">[00:14]</span><span><span class="who-m">Me:</span> The build is signed. Notarizing takes a few minutes.</span></li>
-      </ol>
-      <figcaption class="file">Weekly Sync.txt. Claude put in “Robin” because that voice answered to the name.</figcaption>
+    <figure class="shot">
+      <img src="app.png" alt="The Sound Recorder window. The sidebar lists two finished recordings and four archived meetings. The Weekly Sync meeting is open and shows its notes: decisions and action items for Evelyn, Marcus and Me." width="2080" height="1360">
+      <figcaption>A meeting in the archive, with the notes Claude wrote from the transcript.</figcaption>
     </figure>
   </section>
   </main>
@@ -234,43 +198,6 @@ copy.addEventListener("click", async () => {
   setTimeout(() => copy.textContent = "Copy", 2000);
 });
 
-// Waveform lanes: who talks when (seconds out of 20)
-const LEN = 20;
-const talk = { o: [[0.3, 4.2], [8.9, 13.6]], m: [[5, 8.4], [14.1, 19.2]] };
-let seed = 7;
-const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-for (const k of ["o", "m"]) {
-  const svg = document.getElementById("lane-" + k), color = k === "o" ? "var(--others)" : "var(--me)";
-  let bars = "";
-  for (let i = 0; i < 100; i++) {
-    const t = (i / 100) * LEN, on = talk[k].some(([a, b]) => t >= a && t <= b);
-    const h = on ? 10 + rnd() * 42 : 1.5 + rnd() * 2;
-    bars += `<rect x="${i * 4 + .6}" y="${28 - h / 2}" width="2.6" height="${h}" rx="1.3" fill="${color}" opacity="${on ? 1 : .35}"/>`;
-  }
-  svg.innerHTML = bars;
-}
-
-// One playback pass: the playhead sweeps, each line shows up when its speaker starts
-const strip = document.getElementById("strip"), head = document.getElementById("playhead"),
-      clock = document.getElementById("clock"), lines = [...document.querySelectorAll("#transcript li")];
-const lanes = head.parentElement;
-const finish = () => { strip.classList.add("done"); clock.textContent = "00:20"; lines.forEach(l => l.classList.remove("hidden")); };
-if (matchMedia("(prefers-reduced-motion: reduce)").matches) finish();
-else {
-  lines.forEach(l => l.classList.add("hidden"));
-  const SPEED = 2.5; // 20 s of audio in 8 s
-  let start;
-  const step = now => {
-    start ??= now;
-    const t = Math.min(((now - start) / 1000) * SPEED, LEN);
-    const labelW = lanes.firstElementChild.getBoundingClientRect().width;
-    head.style.left = `calc(${labelW}px + (100% - ${labelW}px) * ${t / LEN})`;
-    clock.textContent = "00:" + String(Math.floor(t)).padStart(2, "0");
-    lines.forEach(l => { if (t >= +l.dataset.at) l.classList.remove("hidden"); });
-    t < LEN ? requestAnimationFrame(step) : finish();
-  };
-  new IntersectionObserver((e, o) => { if (e[0].isIntersecting) { o.disconnect(); requestAnimationFrame(step); } }, { threshold: .4 }).observe(strip);
-}
 </script>
 </body>
 </html>
