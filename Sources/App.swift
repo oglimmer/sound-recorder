@@ -10,7 +10,7 @@ func findTool(_ name: String) -> String? {
 }
 
 let catapPath = findTool("catap")
-// Optional: transcribes the file after Stop. Install: uv tool install <repo>/transcribe
+// Optional: transcribes the file after Stop. The Homebrew cask installs it (uv tool install <repo>/transcribe).
 let transcribePath = findTool("sr-transcribe")
 // Optional: fixes misheard names and terms in the transcript. See docs/decisions/0005-*.md.
 let claudePath = findTool("claude")

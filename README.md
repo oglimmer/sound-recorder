@@ -8,18 +8,19 @@ It is a SwiftUI front end for [catap](https://pypi.org/project/catap/), which us
 
 - macOS 14.2 or later (Core Audio process taps)
 - To build from source: Xcode command line tools (`xcode-select --install`). Full Xcode is not needed.
-- catap: `uv tool install catap` (or `pipx install catap`)
+- [uv](https://docs.astral.sh/uv/) installs catap and the transcription helper (the Homebrew cask does this for you).
 
 The app looks for `catap` in `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin`.
 
 ## Install with Homebrew
 
 This repo is its own Homebrew tap. The cask installs the app from the GitHub release into /Applications.
+It also installs uv, and with uv `catap` and the transcription helper `sr-transcribe` (from the same
+release tag) into `~/.local/bin`. On an Intel Mac the helper step fails and transcripts stay off.
 
 ```sh
 brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
 brew install --cask oglimmer/sound-recorder/sound-recorder
-uv tool install catap
 ```
 
 The release app is signed with a Developer ID and notarized by Apple.
@@ -129,11 +130,13 @@ goes to Anthropic. If the notes fail, the transcript stays and the row shows the
 **Move the audio to the Trash after the transcript** keeps only `<name>.txt`. The audio (`<name>.wav`
 and `<name>.tracks/`) goes to the Trash only if the transcript was written, so you can still get it back.
 
-Install the helper once from a clone of this repo:
+The Homebrew cask installs the helper. Without Homebrew, install it once:
 
 ```sh
-uv tool install ./transcribe
+uv tool install "git+https://github.com/oglimmer/sound-recorder#subdirectory=transcribe"
 ```
+
+From a clone of this repo, `uv tool install ./transcribe` works too.
 
 The app looks for `sr-transcribe` in the same places as `catap`. Without it, the toggle is off.
 Why this model: `docs/decisions/` and the model test in `bench/`.

@@ -105,8 +105,7 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
 
     <div class="cmd">
       <pre id="brew"><code><span>$ </span>brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
-<span>$ </span>brew install --cask oglimmer/sound-recorder/sound-recorder
-<span>$ </span>uv tool install catap</code></pre>
+<span>$ </span>brew install --cask oglimmer/sound-recorder/sound-recorder</code></pre>
       <button type="button" id="copy" aria-describedby="brew">Copy</button>
     </div>
     <p class="small">Needs macOS 14.2 or later. Signed and notarized by Apple.</p>
@@ -163,20 +162,12 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
 <section class="part install" id="install">
   <div class="wrap">
     <h2>Install</h2>
-    <p>You need:</p>
-    <ul>
-      <li>macOS 14.2 or later. For the transcript: Apple Silicon and about 6 GB of free memory.</li>
-      <li><a href="https://pypi.org/project/catap/">catap</a>, the tool that records the audio.</li>
-      <li>For the transcript, the helper <code>sr-transcribe</code>, from a clone of the repo.</li>
-      <li>For the Claude steps: <a href="https://claude.com/claude-code">Claude Code</a>, logged in.</li>
-    </ul>
+    <p>You need macOS 14.2 or later. For transcripts: Apple Silicon and about 6 GB of free memory.</p>
 <pre><code>brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
-brew install --cask oglimmer/sound-recorder/sound-recorder
-uv tool install catap
-
-# optional: local transcripts
-git clone https://github.com/oglimmer/sound-recorder
-uv tool install ./sound-recorder/transcribe</code></pre>
+brew install --cask oglimmer/sound-recorder/sound-recorder</code></pre>
+    <p class="small">Homebrew installs the app, <a href="https://pypi.org/project/catap/">catap</a> (it records the audio)
+      and the transcript helper. The first transcript downloads the speech model, about 2.5 GB. After that it works offline.
+      For the Claude steps you also need <a href="https://claude.com/claude-code">Claude Code</a>, logged in.</p>
     <p class="small">The first time, macOS asks for permission to record audio. If a recording is silent, turn on Sound Recorder in
       System Settings &gt; Privacy &amp; Security &gt; Screen &amp; System Audio Recording.</p>
   </div>

@@ -8,12 +8,37 @@ cask "sound-recorder" do
   desc "Record an output device or app to WAV (front end for catap)"
   homepage "https://github.com/oglimmer/sound-recorder"
 
+  depends_on formula: "uv"
   depends_on macos: :sonoma
 
   app "Sound Recorder.app"
 
+  # Installs the tools the app runs into ~/.local/bin, where the app looks for them.
+  # The transcript helper comes from the same tag as the app, so the two match.
+  # It needs Apple Silicon; on Intel that step fails and the app keeps transcripts off.
+  postflight_steps do
+    run "bin/uv",
+        base:           :homebrew_prefix,
+        args:           ["tool", "install", "--force", "catap"],
+        must_succeed:   false,
+        print_stdout:   true,
+        network_access: true,
+        writable_paths: [".local", ".cache/uv"],
+        writable_base:  :home
+    run "bin/uv",
+        base:           :homebrew_prefix,
+        args:           ["tool", "install", "--force", "git+https://github.com/oglimmer/sound-recorder@v#{version}#subdirectory=transcribe"],
+        must_succeed:   false,
+        print_stdout:   true,
+        network_access: true,
+        writable_paths: [".local", ".cache/uv"],
+        writable_base:  :home
+  end
+
   caveats <<~EOS
-    Install catap (the app needs it):
+    Sound Recorder needs catap and, for transcripts, sr-transcribe.
+    The install put both into ~/.local/bin with uv. If that failed, run:
       uv tool install catap
+      uv tool install "git+https://github.com/oglimmer/sound-recorder@v#{version}#subdirectory=transcribe"
   EOS
 end
