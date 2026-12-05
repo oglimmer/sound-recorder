@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sound Recorder for macOS: record a meeting, get the transcript</title>
+<meta name="description" content="A small macOS app that records the audio of one app or device, writes a transcript on your Mac, and tells the speakers apart.">
+<link rel="icon" href="icon.png">
+<link rel="preload" href="fonts/atkinson-hyperlegible-next.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: "Atkinson Next"; src: url("fonts/atkinson-hyperlegible-next.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Atkinson Mono"; src: url("fonts/atkinson-hyperlegible-mono.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
+
+:root {
+  --paper: #EEF1F4;
+  --ink: #17263A;
+  --ink-soft: #4A5A6E;
+  --rule: #C9D2DB;
+  --others: #3C7A99;
+  --me: #8A5CC7;
+  --rec: #E0392B;
+  --lane: #FFFFFF;
+  --sans: "Atkinson Next", system-ui, sans-serif;
+  --mono: "Atkinson Mono", ui-monospace, monospace;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 1.0625rem/1.6 var(--sans); }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--me); outline-offset: 3px; border-radius: 4px; }
+code, kbd, pre { font-family: var(--mono); }
+li code { overflow-wrap: anywhere; }
+
+.wrap { max-width: 68rem; margin: 0 auto; padding: 0 1.5rem; }
+header.top { display: flex; align-items: center; gap: .75rem; padding: 1.5rem 0; }
+header.top img { width: 40px; height: 40px; }
+header.top .name { font-weight: 700; font-size: 1.125rem; }
+header.top nav { margin-left: auto; display: flex; gap: 1.25rem; font-size: .9375rem; }
+
+/* hero */
+.hero { padding: 3rem 0 4rem; }
+.hero h1 { font-weight: 800; font-size: clamp(2.5rem, 6.5vw, 4.75rem); line-height: 1.02; letter-spacing: -.025em; margin: 0 0 1.25rem; max-width: 14ch; }
+.hero .lede { font-size: 1.25rem; line-height: 1.5; color: var(--ink-soft); max-width: 36rem; margin: 0 0 2rem; }
+
+.cmd { display: flex; align-items: stretch; max-width: 54rem; background: var(--ink); color: #fff; border-radius: 10px; overflow: hidden; }
+.cmd pre { min-width: 0; margin: 0; padding: 1rem 1.25rem; overflow-x: auto; flex: 1; font-size: .9375rem; line-height: 1.7; }
+.cmd pre span { color: #9FB3C8; user-select: none; }
+.cmd button { font: 600 .875rem var(--sans); border: 0; border-left: 1px solid #2E405A; background: transparent; color: #fff; padding: 0 1.25rem; cursor: pointer; min-width: 6rem; }
+.cmd button:hover { background: #22344D; }
+.small { font-size: .9375rem; color: var(--ink-soft); }
+
+/* the recording strip: the one loud thing on the page */
+.strip { margin: 3.5rem 0 0; background: var(--lane); border-radius: 14px; padding: 1.5rem; box-shadow: 0 1px 0 var(--rule), 0 20px 40px -24px rgba(23,38,58,.35); }
+.strip-head { display: flex; align-items: center; gap: .6rem; font-size: .9375rem; margin-bottom: 1rem; }
+.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--rec); }
+.strip.done .dot { background: var(--rule); }
+.strip-head .time { margin-left: auto; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--ink-soft); }
+.lanes { position: relative; display: grid; grid-template-columns: 4.5rem 1fr; row-gap: .5rem; align-items: center; }
+.lanes .label { font-size: .875rem; font-weight: 700; }
+.lanes .label.o { color: var(--others); }
+.lanes .label.m { color: var(--me); }
+.lanes svg { width: 100%; height: 56px; display: block; }
+.playhead { position: absolute; top: -.25rem; bottom: -.25rem; width: 2px; background: var(--rec); left: 4.5rem; pointer-events: none; }
+.strip.done .playhead { opacity: 0; transition: opacity .4s; }
+
+.transcript { margin: 1.5rem 0 0; padding: 1.25rem 0 0; border-top: 1px solid var(--rule); list-style: none; font-family: var(--mono); font-size: .9375rem; line-height: 1.7; min-height: 9.5em; }
+.transcript li { display: grid; grid-template-columns: max-content 1fr; column-gap: .75rem; }
+.transcript .t { color: var(--ink-soft); }
+.transcript .who-o { color: var(--others); font-weight: 700; }
+.transcript .who-m { color: var(--me); font-weight: 700; }
+.transcript li.hidden { visibility: hidden; }
+.transcript .fixed { background: #E7DDF6; border-radius: 3px; padding: 0 .2em; }
+.file { margin: .75rem 0 0; font-size: .875rem; color: var(--ink-soft); }
+
+/* body sections */
+section.part { padding: 4.5rem 0; border-top: 1px solid var(--rule); }
+section.part h2 { font-weight: 800; font-size: clamp(1.75rem, 3.5vw, 2.5rem); line-height: 1.1; letter-spacing: -.015em; margin: 0 0 1rem; max-width: 20ch; }
+section.part > .wrap > p { max-width: 36rem; color: var(--ink-soft); margin: 0 0 2.5rem; }
+
+ol.steps { list-style: none; padding: 0; margin: 0; counter-reset: s; display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 2rem 2.5rem; }
+ol.steps li { counter-increment: s; position: relative; padding-top: 2.75rem; max-width: 34ch; }
+ol.steps li::before { content: counter(s); position: absolute; top: 0; left: 0; width: 2rem; height: 2rem; border-radius: 50%; border: 2px solid var(--ink); display: grid; place-items: center; font-weight: 700; font-size: .9375rem; }
+ol.steps h3 { font-size: 1.125rem; margin: 0 0 .35rem; }
+ol.steps p { margin: 0; color: var(--ink-soft); font-size: 1rem; }
+
+.split { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem; }
+.split h3 { font-size: 1.25rem; margin: 0 0 .75rem; }
+.split ul { margin: 0; padding-left: 1.2rem; }
+.split li { margin-bottom: .5rem; max-width: 34rem; }
+.split li::marker { color: var(--others); }
+.split .away li::marker { color: var(--me); }
+
+.install pre { background: var(--lane); border-radius: 10px; padding: 1.25rem; overflow-x: auto; font-size: .9375rem; line-height: 1.7; max-width: 48rem; margin: 0 0 1.5rem; box-shadow: 0 1px 0 var(--rule); }
+.install ul { padding-left: 1.2rem; margin: 0 0 1.5rem; max-width: 40rem; }
+
+footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .9375rem; color: var(--ink-soft); }
+
+@media (max-width: 720px) {
+  header.top nav { display: none; }
+  .split { grid-template-columns: 1fr; }
+  .lanes { grid-template-columns: 3.5rem 1fr; }
+  .playhead { left: 3.5rem; }
+  .cmd { flex-direction: column; }
+  .cmd button { border-left: 0; border-top: 1px solid #2E405A; padding: .75rem; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <img src="icon.png" alt="" width="40" height="40">
+    <span class="name">Sound Recorder</span>
+    <nav aria-label="Page">
+      <a href="#after-stop">How it works</a>
+      <a href="#privacy">Privacy</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/oglimmer/sound-recorder">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+  <section class="hero">
+    <h1>Record the call. Keep every word.</h1>
+    <p class="lede">A small Mac app that records one app or one output device, and your microphone too.
+      After you click Stop, it writes a transcript that says who talked. The speech model runs on your Mac.</p>
+
+    <div class="cmd">
+      <pre id="brew"><code><span>$ </span>brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
+<span>$ </span>brew install --cask oglimmer/sound-recorder/sound-recorder
+<span>$ </span>uv tool install catap</code></pre>
+      <button type="button" id="copy" aria-describedby="brew">Copy</button>
+    </div>
+    <p class="small">Needs macOS 14.2 or later. Signed and notarized by Apple.</p>
+
+    <figure class="strip" id="strip" aria-label="Example: a call recorded on two tracks and the transcript the app writes">
+      <div class="strip-head" aria-hidden="true">
+        <span class="dot"></span>
+        <span>Weekly Sync &nbsp;/&nbsp; Zoom + MacBook microphone</span>
+        <span class="time" id="clock">00:00</span>
+      </div>
+      <div class="lanes" aria-hidden="true">
+        <span class="label o">Others</span><svg id="lane-o" viewBox="0 0 400 56" preserveAspectRatio="none"></svg>
+        <span class="label m">Me</span><svg id="lane-m" viewBox="0 0 400 56" preserveAspectRatio="none"></svg>
+        <div class="playhead" id="playhead"></div>
+      </div>
+      <ol class="transcript" id="transcript">
+        <li data-at="0.5"><span class="t">[00:01]</span><span><span class="who-o">Speaker 1:</span> Morning. Is Robin on yet?</span></li>
+        <li data-at="5.2"><span class="t">[00:05]</span><span><span class="who-m">Me:</span> Yes, here. My last call ran long.</span></li>
+        <li data-at="9.1"><span class="t">[00:09]</span><span><span class="who-o"><span class="fixed">Robin</span>:</span> No problem. Let's start with the release.</span></li>
+        <li data-at="14.3"><span class="t">[00:14]</span><span><span class="who-m">Me:</span> The build is signed. Notarizing takes a few minutes.</span></li>
+      </ol>
+      <figcaption class="file">Weekly Sync.txt. Claude put in “Robin” because that voice answered to the name.</figcaption>
+    </figure>
+  </section>
+  </main>
+</div>
+
+<section class="part" id="after-stop">
+  <div class="wrap">
+    <h2>After you click Stop</h2>
+    <p>You can start the next recording at once. A queue does these steps one job at a time, also while you record. You pick which steps run in Settings.
+      If you quit the app, the queue goes on at the next start.</p>
+    <ol class="steps">
+      <li><h3>Mix the two tracks</h3><p>If you record your microphone too, the call audio and your microphone line up to within a few milliseconds and become one WAV file.</p></li>
+      <li><h3>Cut the silence</h3><p>Silent parts at the start and end go away. A short pad stays on each side.</p></li>
+      <li><h3>Write the transcript</h3><p>Qwen3-ASR runs on your Mac and finds the language itself. A 22-minute meeting takes about 80 seconds.</p></li>
+      <li><h3>Tell the voices apart</h3><p>A local speaker model splits up to 8 voices. Your microphone is always “Me”.</p></li>
+      <li><h3>Fix names and terms</h3><p>Claude changes only misheard names and terms, and lists each change. Your word list helps the speech model spell them.</p></li>
+      <li><h3>Write meeting notes</h3><p>Claude writes a short summary next to the transcript.</p></li>
+      <li><h3>Put it in the archive</h3><p>One folder per meeting, named from your calendar event. Search all meetings in the app, or ask Claude Code about them.</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="part" id="privacy">
+  <div class="wrap">
+    <h2>What leaves your Mac</h2>
+    <p>The audio never does. Text goes out only for the Claude steps, and only when you turn them on.</p>
+    <div class="split">
+      <div>
+        <h3>Stays on this Mac</h3>
+        <ul>
+          <li>All audio: the call, your microphone and the mix.</li>
+          <li>The speech model and the speaker model. They download once, then work offline.</li>
+          <li>Your recordings in <code>~/Music/Sound Recorder</code> and the archive in <code>~/Documents/Meeting Archive</code>.</li>
+        </ul>
+      </div>
+      <div class="away">
+        <h3>Goes to Anthropic, if you turn it on</h3>
+        <ul>
+          <li>The transcript text, to fix names and to write notes. This uses your own Claude Code login.</li>
+          <li>The time of the recording, to find the meeting name in your Google Calendar.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="part install" id="install">
+  <div class="wrap">
+    <h2>Install</h2>
+    <p>You need:</p>
+    <ul>
+      <li>macOS 14.2 or later. For the transcript: Apple Silicon and about 6 GB of free memory.</li>
+      <li><a href="https://pypi.org/project/catap/">catap</a>, the tool that records the audio.</li>
+      <li>For the transcript, the helper <code>sr-transcribe</code>, from a clone of the repo.</li>
+      <li>For the Claude steps: <a href="https://claude.com/claude-code">Claude Code</a>, logged in.</li>
+    </ul>
+<pre><code>brew tap oglimmer/sound-recorder https://github.com/oglimmer/sound-recorder
+brew install --cask oglimmer/sound-recorder/sound-recorder
+uv tool install catap
+
+# optional: local transcripts
+git clone https://github.com/oglimmer/sound-recorder
+uv tool install ./sound-recorder/transcribe</code></pre>
+    <p class="small">The first time, macOS asks for permission to record audio. If a recording is silent, turn on Sound Recorder in
+      System Settings &gt; Privacy &amp; Security &gt; Screen &amp; System Audio Recording.</p>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    The source is on GitHub. <a href="https://github.com/oglimmer/sound-recorder">Read the code and the README on GitHub</a>.
+  </div>
+</footer>
+
+<script>
+// Copy button
+const copy = document.getElementById("copy");
+copy.addEventListener("click", async () => {
+  const text = [...document.querySelectorAll("#brew code")].map(c => c.innerText).join("").replace(/^\$ /gm, "");
+  try { await navigator.clipboard.writeText(text); copy.textContent = "Copied"; }
+  catch { copy.textContent = "Select it"; }
+  setTimeout(() => copy.textContent = "Copy", 2000);
+});
+
+// Waveform lanes: who talks when (seconds out of 20)
+const LEN = 20;
+const talk = { o: [[0.3, 4.2], [8.9, 13.6]], m: [[5, 8.4], [14.1, 19.2]] };
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+for (const k of ["o", "m"]) {
+  const svg = document.getElementById("lane-" + k), color = k === "o" ? "var(--others)" : "var(--me)";
+  let bars = "";
+  for (let i = 0; i < 100; i++) {
+    const t = (i / 100) * LEN, on = talk[k].some(([a, b]) => t >= a && t <= b);
+    const h = on ? 10 + rnd() * 42 : 1.5 + rnd() * 2;
+    bars += `<rect x="${i * 4 + .6}" y="${28 - h / 2}" width="2.6" height="${h}" rx="1.3" fill="${color}" opacity="${on ? 1 : .35}"/>`;
+  }
+  svg.innerHTML = bars;
+}
+
+// One playback pass: the playhead sweeps, each line shows up when its speaker starts
+const strip = document.getElementById("strip"), head = document.getElementById("playhead"),
+      clock = document.getElementById("clock"), lines = [...document.querySelectorAll("#transcript li")];
+const lanes = head.parentElement;
+const finish = () => { strip.classList.add("done"); clock.textContent = "00:20"; lines.forEach(l => l.classList.remove("hidden")); };
+if (matchMedia("(prefers-reduced-motion: reduce)").matches) finish();
+else {
+  lines.forEach(l => l.classList.add("hidden"));
+  const SPEED = 2.5; // 20 s of audio in 8 s
+  let start;
+  const step = now => {
+    start ??= now;
+    const t = Math.min(((now - start) / 1000) * SPEED, LEN);
+    const labelW = lanes.firstElementChild.getBoundingClientRect().width;
+    head.style.left = `calc(${labelW}px + (100% - ${labelW}px) * ${t / LEN})`;
+    clock.textContent = "00:" + String(Math.floor(t)).padStart(2, "0");
+    lines.forEach(l => { if (t >= +l.dataset.at) l.classList.remove("hidden"); });
+    t < LEN ? requestAnimationFrame(step) : finish();
+  };
+  new IntersectionObserver((e, o) => { if (e[0].isIntersecting) { o.disconnect(); requestAnimationFrame(step); } }, { threshold: .4 }).observe(strip);
+}
+</script>
+</body>
+</html>

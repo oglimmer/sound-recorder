@@ -1,0 +1,2 @@
+Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, (c) Braille Institute of America.
+SIL Open Font License 1.1. Self-hosted from Fontsource; no font CDN at runtime.
