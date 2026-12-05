@@ -16,9 +16,17 @@ cask "sound-recorder" do
   # Installs the tools the app runs into ~/.local/bin, where the app looks for them.
   # The transcript helper comes from the same tag as the app, so the two match.
   # It needs Apple Silicon; on Intel that step fails and the app keeps transcripts off.
+  # The steps run in a sandbox with a temporary HOME, so uv gets the real paths
+  # (Dir.home is read when the cask loads, outside the sandbox). brew style flags Dir.home here; it works.
   postflight_steps do
     run "bin/uv",
         base:           :homebrew_prefix,
+        env:            {
+          "UV_TOOL_DIR"           => "#{Dir.home}/.local/share/uv/tools",
+          "UV_TOOL_BIN_DIR"       => "#{Dir.home}/.local/bin",
+          "UV_PYTHON_INSTALL_DIR" => "#{Dir.home}/.local/share/uv/python",
+          "UV_CACHE_DIR"          => "#{Dir.home}/.cache/uv",
+        },
         args:           ["tool", "install", "--force", "catap"],
         must_succeed:   false,
         print_stdout:   true,
@@ -27,6 +35,12 @@ cask "sound-recorder" do
         writable_base:  :home
     run "bin/uv",
         base:           :homebrew_prefix,
+        env:            {
+          "UV_TOOL_DIR"           => "#{Dir.home}/.local/share/uv/tools",
+          "UV_TOOL_BIN_DIR"       => "#{Dir.home}/.local/bin",
+          "UV_PYTHON_INSTALL_DIR" => "#{Dir.home}/.local/share/uv/python",
+          "UV_CACHE_DIR"          => "#{Dir.home}/.cache/uv",
+        },
         args:           ["tool", "install", "--force", "git+https://github.com/oglimmer/sound-recorder@v#{version}#subdirectory=transcribe"],
         must_succeed:   false,
         print_stdout:   true,
