@@ -63,6 +63,8 @@ enum Pref {
     static let calendar = ("nameFromCalendar", true)
     static let notes = ("autoSummary", false)
     static let followUps = ("findFollowUps", false)
+    /// The tools the skills may use (Settings > Claude Steps), one per line.
+    static let skillTools = "skillTools"
     static let trashAudio = ("trashAudio", false)
     static let archive = ("autoArchive", false)
 
@@ -93,6 +95,20 @@ struct PipelineSteps: Equatable {
                 ("meeting notes", notes), ("follow-ups", followUps), ("audio to Trash", trashAudio),
                 ("archive", archive)].filter(\.1).map(\.0)
     }
+}
+
+/// The non-empty lines of `text`, trimmed.
+func settingLines(_ text: String) -> [String] {
+    text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+}
+
+/// The skill a Claude step uses instead of its prompt (Settings > Claude Steps), or nil for the prompt.
+/// Keys: "<name>UseSkill" (the switch) and "<name>Skill" (the name, a leading "/" is fine).
+func stepSkill(_ name: String, _ d: UserDefaults = .standard) -> String? {
+    guard d.bool(forKey: name + "UseSkill") else { return nil }
+    let s = (d.string(forKey: name + "Skill") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let n = s.hasPrefix("/") ? String(s.dropFirst()) : s
+    return n.isEmpty ? nil : n
 }
 
 /// The job list after a restart: a job that was running waits again, and only the

@@ -16,7 +16,12 @@ gets them as hot words, so it spells them right. With --claude, Claude adds new 
 --claude: after the transcript, Claude finds misheard names and terms and fixes only those places.
 The text goes to Claude (Anthropic); see docs/decisions/0005-*.md.
 --summary: Claude writes meeting notes (summary, decisions, action items) from a transcript.
---summary-prompt: use this text instead of the built-in prompt (--default-summary-prompt prints it).
+--prompt NAME=TEXT: use TEXT instead of a built-in system prompt (fix, summary, followups, edit, ask).
+--default-prompts prints the built-in ones as JSON. The app passes the ones the user changed in Settings.
+--skill NAME=SKILL: the step NAME (as in --prompt) runs the user's Claude skill SKILL instead of its prompt.
+The skill gets copies of the meeting files in an empty folder, and must give the same answer as the prompt
+(the JSON steps keep their --json-schema).
+--allow TOOL: a tool the skill may use (repeatable). Without any, it can only read the meeting files.
 --followups: Claude finds the follow-ups for the person who recorded ("Me"): tasks to do and things
 to chase. The app shows them for the user to confirm.
 --edit: Claude changes the transcript as the user asks (exact replacements only). The old text is
@@ -156,12 +161,8 @@ def fix_with_claude(claude: str, text: str, words: list[str]):
     """Asks Claude for exact replacements, so it cannot drop or rewrite anything else, and for
     speaker names. Returns (fixed text, applied fixes, words Claude found, {label: name})."""
     known = ", ".join(words) if words else "(none yet)"
-    cmd = [claude, "-p", "--model", FIX_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-           "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(FIX_SCHEMA),
-           "--system-prompt", FIX_PROMPT, f"Known words: {known}\n\nThe transcript follows on stdin."]
-    # An empty folder, so Claude sees no project files or CLAUDE.md.
-    with tempfile.TemporaryDirectory() as empty:
-        r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+    r = call_claude(claude, "fix", FIX_MODEL, f"Known words: {known}", text, "The transcript follows on stdin.",
+                    {"transcript.txt": text}, FIX_SCHEMA)
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -252,7 +253,7 @@ def meeting_facts(txt: Path, text: str) -> str:
     return "\n".join(facts)
 
 
-def summarize_file(txt: Path, claude: str, words: list[str], prompt: str | None = None) -> None:
+def summarize_file(txt: Path, claude: str, words: list[str]) -> None:
     """Writes <file>.summary.md with meeting notes by Claude. Exits non-zero on failure."""
     say("Writing the summary with Claude...")
     t = time.perf_counter()
@@ -260,11 +261,8 @@ def summarize_file(txt: Path, claude: str, words: list[str], prompt: str | None 
     if not text.strip():
         sys.exit("Problem: the transcript is empty, so there is nothing to summarize.")
     known = ", ".join(words) if words else "(none)"
-    cmd = [claude, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-           "--no-session-persistence", "--output-format", "json", "--system-prompt", prompt or SUMMARY_PROMPT,
-           f"{meeting_facts(txt, text)}\nKnown words: {known}\n\nThe transcript follows on stdin."]
-    with tempfile.TemporaryDirectory() as empty:
-        r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+    facts = f"{meeting_facts(txt, text)}\nKnown words: {known}"
+    r = call_claude(claude, "summary", SUMMARY_MODEL, facts, text, "The transcript follows on stdin.", {txt.name: text})
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -334,12 +332,8 @@ def followups_file(txt: Path, claude: str, words: list[str]) -> None:
     found = []
     if text.strip():
         known = ", ".join(words) if words else "(none)"
-        cmd = [claude, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-               "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(FOLLOWUP_SCHEMA),
-               "--system-prompt", FOLLOWUP_PROMPT,
-               f"{meeting_facts(txt, text)}\nKnown words: {known}\n\nThe transcript follows on stdin."]
-        with tempfile.TemporaryDirectory() as empty:
-            r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+        r = call_claude(claude, "followups", SUMMARY_MODEL, f"{meeting_facts(txt, text)}\nKnown words: {known}", text,
+                        "The transcript follows on stdin.", {txt.name: text}, FOLLOWUP_SCHEMA)
         try:
             out = json.loads(r.stdout)
         except json.JSONDecodeError:
@@ -556,12 +550,8 @@ def edit_file(txt: Path, claude: str, request: str, words: list[str], also: list
     t = time.perf_counter()
     texts = [f.read_text(encoding="utf-8") for f in files]
     known = ", ".join(words) if words else "(none)"
-    cmd = [claude, "-p", "--model", FIX_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-           "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(EDIT_SCHEMA),
-           "--system-prompt", EDIT_PROMPT,
-           f"The user's request:\n{request}\n\nKnown words: {known}\n\nThe documents follow on stdin."]
-    with tempfile.TemporaryDirectory() as empty:
-        r = subprocess.run(cmd, input=documents(files), capture_output=True, text=True, cwd=empty, timeout=900)
+    r = call_claude(claude, "edit", FIX_MODEL, f"The user's request:\n{request}\n\nKnown words: {known}", documents(files),
+                    "The documents follow on stdin.", dict(zip((f.name for f in files), texts)), EDIT_SCHEMA)
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -596,6 +586,56 @@ line "=== <file name> ===".
 - Answer in the language of the question. Use Markdown. Keep it short: lead with the answer.
 - Give the answer only: no text before or after it, no code fence."""
 
+# The system prompts by name. --prompt NAME=TEXT replaces one for this run.
+PROMPTS = {"fix": FIX_PROMPT, "summary": SUMMARY_PROMPT, "followups": FOLLOWUP_PROMPT, "edit": EDIT_PROMPT,
+           "ask": ASK_PROMPT}
+
+# From --skill and --allow: the steps that run a user's Claude skill instead of their prompt.
+SKILLS: dict[str, str] = {}
+ALLOW: list[str] = []
+# What a skill must answer in each step. The JSON steps also get the step's --json-schema.
+SKILL_ANSWER = {
+    "fix": "Answer in the JSON form: fixes = exact replacements in the transcript (old copied exactly, new); "
+           'words = new terms for the word list; speakers = names for labels like "Speaker 2".',
+    "summary": "Reply with the meeting notes only, in Markdown.",
+    "followups": 'Answer in the JSON form: followups = the follow-ups of "Me", each with text, due, due_date '
+                 '(YYYY-MM-DD or ""), at (mm:ss) and quote (words copied exactly from the transcript).',
+    "edit": "Answer in the JSON form: changes = exact replacements (old copied exactly from a file, new); "
+            "note = why, if nothing changes.",
+    "ask": "Reply with the answer only, in Markdown.",
+}
+
+
+def skill_cmd(claude: str, skill: str, model: str, request: str, schema: dict | None = None) -> list[str]:
+    """The claude command for a skill. The user's settings load (else the skill is not found), and with
+    them their allow rules. So --tools keeps only reading tools and the --allow ones, and no connector
+    loads unless an --allow tool is one (mcp__...)."""
+    built_in = ["Skill", "Read", "Glob", "Grep"] + [t.split("(")[0] for t in ALLOW if not t.startswith("mcp__")]
+    strict = [] if any(t.startswith("mcp__") for t in ALLOW) else ["--strict-mcp-config"]
+    return [claude, "-p", "--model", model, "--no-session-persistence", "--output-format", "json",
+            *(["--json-schema", json.dumps(schema)] if schema else []),
+            "--tools", ",".join(built_in), *strict, "--allowedTools", "Skill", *ALLOW, "--", f"/{skill.lstrip('/')} {request}"]
+
+
+def call_claude(claude: str, step: str, model: str, request: str, stdin_text: str, stdin_note: str,
+                files: dict[str, str], schema: dict | None = None) -> subprocess.CompletedProcess:
+    """Runs one step: with its system prompt (no tools, the text on stdin), or with the user's skill
+    (copies of `files` in an empty folder that it may read). Returns claude's --output-format json run."""
+    with tempfile.TemporaryDirectory() as empty:  # also so Claude sees no project files or CLAUDE.md
+        if SKILLS.get(step):
+            say(f"Using the skill {SKILLS[step]}...")
+            for name, text in files.items():
+                (Path(empty) / name).write_text(text, encoding="utf-8")
+            cmd = skill_cmd(claude, SKILLS[step], model, f"{request}\n\nThe files are in this folder: "
+                            f"{', '.join(files)}. {SKILL_ANSWER[step]}", schema)
+            stdin_text = ""
+        else:
+            cmd = [claude, "-p", "--model", model, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+                   "--no-session-persistence", "--output-format", "json",
+                   *(["--json-schema", json.dumps(schema)] if schema else []),
+                   "--system-prompt", PROMPTS[step], f"{request}\n\n{stdin_note}"]
+        return subprocess.run(cmd, input=stdin_text, capture_output=True, text=True, cwd=empty, timeout=900)
+
 
 def ask_file(txt: Path, claude: str, question: str, answer: Path, also: list[Path] | None = None) -> None:
     """Writes Claude's answer to `question` about the transcript (and the `also` files) to `answer`.
@@ -603,12 +643,9 @@ def ask_file(txt: Path, claude: str, question: str, answer: Path, also: list[Pat
     files = [txt] + [f for f in (also or []) if f.is_file()]
     say("Asking Claude...")
     t = time.perf_counter()
-    cmd = [claude, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-           "--no-session-persistence", "--output-format", "json", "--system-prompt", ASK_PROMPT,
-           f"{meeting_facts(txt, txt.read_text(encoding='utf-8'))}\n\nThe question:\n{question}\n\n"
-           "The documents follow on stdin."]
-    with tempfile.TemporaryDirectory() as empty:
-        r = subprocess.run(cmd, input=documents(files), capture_output=True, text=True, cwd=empty, timeout=900)
+    facts = f"{meeting_facts(txt, txt.read_text(encoding='utf-8'))}\n\nThe question:\n{question}"
+    r = call_claude(claude, "ask", SUMMARY_MODEL, facts, documents(files), "The documents follow on stdin.",
+                    {f.name: f.read_text(encoding="utf-8") for f in files})
     try:
         out = json.loads(r.stdout)
     except json.JSONDecodeError:
@@ -629,8 +666,13 @@ def main() -> None:
     ap.add_argument("--words", type=Path, help="word list file (hot words); created if missing")
     ap.add_argument("--claude", help="path of the claude CLI: fix names and terms after the transcript")
     ap.add_argument("--summary", action="store_true", help="with a .txt file and --claude: write meeting notes")
-    ap.add_argument("--summary-prompt", help="instructions for the summary, instead of the built-in ones")
-    ap.add_argument("--default-summary-prompt", action="store_true", help="print the built-in summary instructions")
+    ap.add_argument("--prompt", action="append", default=[], metavar="NAME=TEXT",
+                    help=f"use TEXT as the system prompt NAME ({', '.join(PROMPTS)}) (repeatable)")
+    ap.add_argument("--skill", action="append", default=[], metavar="NAME=SKILL",
+                    help="the step NAME runs this Claude skill instead of its prompt (repeatable)")
+    ap.add_argument("--allow", action="append", default=[], metavar="TOOL",
+                    help="with --skill: a tool the skill may use (repeatable)")
+    ap.add_argument("--default-prompts", action="store_true", help="print the built-in system prompts as JSON")
     ap.add_argument("--followups", action="store_true",
                     help="with a .txt file and --claude: write my follow-ups to <file>.followups.json")
     ap.add_argument("--edit", help="with a .txt file and --claude: change the transcript as this text asks")
@@ -641,8 +683,21 @@ def main() -> None:
     a = ap.parse_args()
     if a.info:
         return info()
-    if a.default_summary_prompt:
-        return print(SUMMARY_PROMPT)
+    if a.default_prompts:
+        return print(json.dumps(PROMPTS))
+    for p in a.prompt:
+        name, _, text = p.partition("=")
+        if name not in PROMPTS:
+            ap.error(f"--prompt: unknown name {name!r}, use one of: {', '.join(PROMPTS)}")
+        if text.strip():
+            PROMPTS[name] = text.strip()
+    for p in a.skill:
+        name, _, skill = p.partition("=")
+        if name not in PROMPTS:
+            ap.error(f"--skill: unknown step {name!r}, use one of: {', '.join(PROMPTS)}")
+        if skill.strip():
+            SKILLS[name] = skill.strip()
+    ALLOW.extend(t for t in a.allow if t.strip())
     if a.wav is None:
         ap.error("give a WAV file, or --info")
     if not a.wav.is_file():
@@ -661,7 +716,7 @@ def main() -> None:
         if a.followups:
             return followups_file(a.wav, a.claude, words)
         if a.summary:
-            return summarize_file(a.wav, a.claude, words, (a.summary_prompt or "").strip() or None)
+            return summarize_file(a.wav, a.claude, words)
         return fix_file(out, a.claude, words, a.words)
 
     # Progress bars write many lines into the app log; keep the output short.

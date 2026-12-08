@@ -267,23 +267,40 @@ enum CalendarReply: Equatable {
 let calendarTool = "mcp__claude_ai_Google_Calendar__list_events"
 let calendarModel = "haiku"  // A lookup and a copy, no judgment: the fast model is enough (test on 2026-12-02).
 
+/// The built-in calendar prompt. {from} and {to} become the times of the lookup.
+let calendarPromptDefault = """
+    Load the Google Calendar list_events tool with ToolSearch. Call it once, on the primary calendar, \
+    for the events between {from} and {to}. Reply with only this JSON and no other text: \
+    {"events":[{"title":"","start":"","end":"","allDay":false}]}. Copy each title exactly as the calendar has it. \
+    Give start and end in ISO 8601 with a UTC offset. If there are no events, reply {"events":[]}. \
+    If the tool is missing or fails, reply {"error":"<what went wrong>"}.
+    """
+
 /// The `claude` arguments for one read of the calendar between `from` and `to`.
+/// `template` is the prompt (the user's from Settings, or calendarPromptDefault). With `skill`, the user's
+/// Claude skill does the lookup instead, asked for the same JSON; `tools` are the extra tools it may use.
 /// Not like the other Claude calls (tested on 2026-12-02, each one gave "no tool"):
 /// - no `--setting-sources ""` and no `--strict-mcp-config`: with either, the claude.ai connectors do not load.
 /// - `--tools ToolSearch`, not `--tools ""`: the connectors load in the background, after the first
 ///   turn starts, so Claude must load the calendar tool with ToolSearch.
 /// Claude may still call only list_events: in -p mode, a tool that is not allowed is refused.
-func calendarLookupArgs(from: Date, to: Date) -> [String] {
+func calendarLookupArgs(from: Date, to: Date, template: String = calendarPromptDefault, skill: String? = nil,
+                        tools: [String] = []) -> [String] {
     let f = ISO8601DateFormatter()
-    let prompt = """
-    Load the Google Calendar list_events tool with ToolSearch. Call it once, on the primary calendar, \
-    for the events between \(f.string(from: from)) and \(f.string(from: to)). Reply with only this JSON and no other text: \
-    {"events":[{"title":"","start":"","end":"","allDay":false}]}. Copy each title exactly as the calendar has it. \
-    Give start and end in ISO 8601 with a UTC offset. If there are no events, reply {"events":[]}. \
-    If the tool is missing or fails, reply {"error":"<what went wrong>"}.
+    guard let skill else {
+        let prompt = template.replacingOccurrences(of: "{from}", with: f.string(from: from))
+            .replacingOccurrences(of: "{to}", with: f.string(from: to))
+        return ["-p", "--model", calendarModel, "--tools", "ToolSearch", "--no-session-persistence",
+                "--output-format", "json", "--allowedTools", calendarTool, "--", prompt]
+    }
+    let request = """
+    /\(skill) Find the events in my Google Calendar between \(f.string(from: from)) and \(f.string(from: to)). \
+    Reply with only this JSON and no other text: {"events":[{"title":"","start":"","end":"","allDay":false}]}, \
+    with start and end in ISO 8601 with a UTC offset. If it fails, reply {"error":"<what went wrong>"}.
     """
-    return ["-p", "--model", calendarModel, "--tools", "ToolSearch", "--no-session-persistence",
-            "--output-format", "json", "--allowedTools", calendarTool, "--", prompt]
+    let builtIn = ["ToolSearch", "Skill"] + tools.filter { !$0.hasPrefix("mcp__") }.map { String($0.prefix { $0 != "(" }) }
+    return ["-p", "--model", calendarModel, "--tools", builtIn.joined(separator: ","), "--no-session-persistence",
+            "--output-format", "json", "--allowedTools", calendarTool, "Skill"] + tools + ["--", request]
 }
 
 /// Reads `claude -p --output-format json` stdout from the lookup.

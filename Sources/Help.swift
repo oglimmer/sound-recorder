@@ -19,7 +19,7 @@ struct HelpView: View {
                 step("waveform", "2. After Stop") {
                     para("With a microphone, the app keeps two tracks (the others, and you) in a .tracks folder and mixes them into one WAV file.")
                     para("Trim silence cuts silent parts at the start and the end (Settings > Pipeline).")
-                    para("Then the transcript pipeline runs, if its switch on the New Recording page is on. You pick its steps in Settings > Pipeline: transcript, fix names and terms, name from your calendar, meeting notes, follow-ups, audio to the Trash, and the archive.")
+                    para("Then the transcript pipeline runs, if its switch on the New Recording page is on. You pick its steps in Settings > Pipeline: transcript, fix names and terms, name from your calendar, meeting notes, follow-ups, audio to the Trash, and the archive. In Settings > Claude Steps, each Claude step uses its prompt or one of your Claude Code skills.")
                     para("You can record the next meeting at once. Each recording goes to Recordings in the sidebar and waits its turn. The app works on one at a time, also while you record. If you quit the app, it continues at the next start.")
                 }
 

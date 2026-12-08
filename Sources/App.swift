@@ -102,8 +102,8 @@ final class Recorder: ObservableObject {
     private var working = false
     /// Helper processes that run now. The app stops them when it quits.
     nonisolated let helpers = ProcessSet()
-    /// The built-in summary instructions, from sr-transcribe. "" = not loaded yet.
-    @Published var defaultSummaryPrompt = ""
+    /// The built-in system prompts by name (see promptSettings), from sr-transcribe and calendarPromptDefault.
+    @Published var defaultPrompts = ["calendar": calendarPromptDefault]
     /// What went wrong last, shown in red in the record bar. nil = no problem.
     @Published var problem: String?
     /// Set to true to open the log window (MainView opens it and resets this).
@@ -159,7 +159,7 @@ final class Recorder: ObservableObject {
         apps = parseApps(runCatap(["list-apps", "--all"]))
         refreshModels()
         refreshClaude()
-        refreshSummaryPrompt()
+        refreshPrompts()
     }
 
     /// Reloads devices, apps and microphones, and picks the user's saved choices again.
@@ -174,11 +174,12 @@ final class Recorder: ObservableObject {
         micUID = mics.contains { $0.uid == mic } ? mic : ""
     }
 
-    func refreshSummaryPrompt() {
-        guard transcribePath != nil, defaultSummaryPrompt.isEmpty else { return }
+    func refreshPrompts() {
+        guard transcribePath != nil, defaultPrompts["summary"] == nil else { return }
         Task.detached {
-            let text = runTool(transcribePath, ["--default-summary-prompt"]).trimmingCharacters(in: .whitespacesAndNewlines)
-            await MainActor.run { self.defaultSummaryPrompt = text }
+            let json = runTool(transcribePath, ["--default-prompts"])
+            let prompts = (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+            await MainActor.run { self.defaultPrompts.merge(prompts) { _, new in new } }
         }
     }
 
@@ -493,7 +494,9 @@ final class Recorder: ObservableObject {
         defer { try? handle.close() }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: claude)
-        p.arguments = calendarLookupArgs(from: from, to: to)
+        p.arguments = calendarLookupArgs(from: from, to: to, template: customPrompt("calendar") ?? calendarPromptDefault,
+                                         skill: stepSkill("calendar"),
+                                         tools: settingLines(UserDefaults.standard.string(forKey: Pref.skillTools) ?? ""))
         p.currentDirectoryURL = dir
         p.standardInput = FileHandle.nullDevice
         p.standardOutput = handle
@@ -748,10 +751,7 @@ final class Recorder: ObservableObject {
 
     /// Claude writes <name>.summary.md from the transcript. Off the main thread. Returns a problem, or nil if it worked.
     nonisolated func writeSummary(_ txt: URL, claude: String, transcribePath: String, tag: String) -> String? {
-        // The user's own instructions from Settings, if any. Empty = the built-in ones.
-        let custom = (UserDefaults.standard.string(forKey: "summaryPrompt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let (output, failed) = runHelper(transcribePath, [txt.path, "--summary", "--claude", claude, "--words", wordsFile.path]
-                                         + (custom.isEmpty ? [] : ["--summary-prompt", custom]), tag: tag)
+        let (output, failed) = runHelper(transcribePath, [txt.path, "--summary", "--claude", claude, "--words", wordsFile.path], tag: tag)
         let dest = txt.deletingPathExtension().appendingPathExtension("summary.md")
         if failed == nil, FileManager.default.fileExists(atPath: dest.path) { return nil }
         if let failed { Task { @MainActor in self.addLog(tagLines(failed, tag)) } }
@@ -802,7 +802,13 @@ final class Recorder: ObservableObject {
     nonisolated func runHelper(_ path: String, _ args: [String], tag: String) -> (output: String, failed: String?) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = args
+        p.standardInput = FileHandle.nullDevice
+        // sr-transcribe gets, from Settings > Claude Steps, each step's own prompt or skill, and the
+        // tools the skills may use. The calendar step runs here in the app.
+        p.arguments = args + (path == transcribePath ? promptSettings.filter { $0.name != "calendar" }.flatMap { s in
+            if let skill = stepSkill(s.name) { return ["--skill", "\(s.name)=\(skill)"] }
+            return customPrompt(s.name).map { ["--prompt", "\(s.name)=\($0)"] } ?? []
+        } + settingLines(UserDefaults.standard.string(forKey: Pref.skillTools) ?? "").flatMap { ["--allow", $0] } : [])
         let pipe = Pipe()
         p.standardOutput = pipe
         p.standardError = pipe
@@ -1044,6 +1050,8 @@ struct SettingsView: View {
                 .tabItem { Label("Pipeline", systemImage: "arrow.down.forward.and.arrow.up.backward") }
             TranscriptSettings(r: r)
                 .tabItem { Label("Transcript", systemImage: "text.bubble") }
+            PromptsSettings(r: r)
+                .tabItem { Label("Claude Steps", systemImage: "text.quote") }
             ArchiveSettings(r: r)
                 .tabItem { Label("Archive", systemImage: "archivebox") }
             ClaudeSettings(r: r)
@@ -1074,33 +1082,47 @@ struct PipelineSettings: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Run the transcript pipeline", isOn: $pipeline)
-                    .disabled(transcribePath == nil)
-                    .help("The same switch as on the New Recording page")
+                Toggle(isOn: $pipeline) {
+                    Text("Run the transcript pipeline")
+                    Text("After Stop, turns the recording into text and runs the steps below. Off: you get only the audio.")
+                }
+                .disabled(transcribePath == nil)
             } footer: {
                 Text("The switch is also on the New Recording page. Each recording keeps the steps it had when you clicked Stop.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Audio") {
-                Toggle("Trim silence at start and end", isOn: $trim)
-                    .help("Cuts silent parts at the start and the end. Also when the pipeline is off.")
+                Toggle(isOn: $trim) {
+                    Text("Trim silence at start and end")
+                    Text("Cuts the quiet parts before and after the talk. Also works with the pipeline off.")
+                }
             }
             Section {
-                Toggle("Write a transcript", isOn: $transcribe)
-                    .disabled(transcribePath == nil || !pipeline)
-                    .help("The speech model on this Mac turns the recording into text. The other steps need it.")
+                Toggle(isOn: $transcribe) {
+                    Text("Write a transcript")
+                    Text("The speech model makes the text on this Mac. No audio leaves the Mac. The steps below need it.")
+                }
+                .disabled(transcribePath == nil || !pipeline)
                 if transcribePath == nil {
                     caption("The transcription helper is not installed. In a clone of this repo, run: uv tool install ./transcribe")
                 }
                 Group {
-                    Toggle("Fix names and terms with Claude", isOn: claudeStep($fix))
-                        .help("Claude finds misheard names and terms, fixes only those places, and adds new words to the word list. The transcript text goes to Claude.")
-                    Toggle("Name the recording from Google Calendar", isOn: claudeStep($calendar))
-                        .help("Claude reads your Google Calendar at the time of the recording and uses the event title as the name. Only the time goes to Claude, not the transcript.")
-                    Toggle("Write meeting notes with Claude", isOn: claudeStep($notes))
-                        .help("Claude writes meeting notes: summary, decisions, action items. The transcript text goes to Claude.")
-                    Toggle("Find my follow-ups with Claude", isOn: claudeStep($followUps))
-                        .help("Claude lists what you have to do after the meeting. You confirm each one, or change its wording, on the Follow-ups page. The transcript text goes to Claude.")
+                    Toggle(isOn: claudeStep($fix)) {
+                        Text("Fix names and terms with Claude")
+                        Text("Fixes misheard names and terms, and adds new ones to the word list. Sends the transcript to Claude.")
+                    }
+                    Toggle(isOn: claudeStep($calendar)) {
+                        Text("Name the recording from Google Calendar")
+                        Text("Uses the title of the event at the time of the recording. Sends only the time to Claude.")
+                    }
+                    Toggle(isOn: claudeStep($notes)) {
+                        Text("Write meeting notes with Claude")
+                        Text("A summary, the decisions and the action items, so you do not have to read it all. Sends the transcript to Claude.")
+                    }
+                    Toggle(isOn: claudeStep($followUps)) {
+                        Text("Find my follow-ups with Claude")
+                        Text("Lists what you must do after the meeting. You confirm each one on the Follow-ups page. Sends the transcript to Claude.")
+                    }
                 }
                 .disabled(!claudeOn)
                 if claudePath == nil {
@@ -1110,18 +1132,22 @@ struct PipelineSettings: View {
                 } else if calendar {
                     caption("The calendar name needs the Google Calendar connector in claude.ai (Settings > Connectors). Claude may only read events.")
                 }
-                Toggle("Move the audio to the Trash after the transcript", isOn: $trashAudio)
-                    .disabled(!transcriptOn)
-                    .help("Keeps only the text. Only if the transcript was written. You can put the audio back from the Trash.")
-                Toggle("Move to the archive", isOn: $autoArchive)
-                    .disabled(!transcriptOn)
-                    .help("When the other steps are done, the recording moves to the archive by itself, named after the calendar event, else after the notes. Not if a step had a problem.")
+                Toggle(isOn: $trashAudio) {
+                    Text("Move the audio to the Trash after the transcript")
+                    Text("Keeps only the text, to save disk space. Only when the transcript is there. You can get the audio back from the Trash.")
+                }
+                .disabled(!transcriptOn)
+                Toggle(isOn: $autoArchive) {
+                    Text("Move to the archive")
+                    Text("When all steps are done with no problem, the meeting goes to the archive by itself, named after the calendar event or the notes.")
+                }
+                .disabled(!transcriptOn)
             } header: {
                 Text("Steps, in this order")
             }
         }
         .formStyle(.grouped)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(height: 560) // scrolls, like the Claude Steps tab: all steps with their text do not fit on a small screen
     }
 
     private func caption(_ text: String) -> some View {
@@ -1130,27 +1156,21 @@ struct PipelineSettings: View {
     }
 }
 
-/// The speech model, the word list and the instructions for the meeting notes.
+/// The speech model and the word list.
 struct TranscriptSettings: View {
     @ObservedObject var r: Recorder
     @AppStorage("modelID") private var modelID = ""
-    /// The user's summary instructions. "" = use the built-in ones (r.defaultSummaryPrompt).
-    @AppStorage("summaryPrompt") private var summaryPrompt = ""
-
-    /// Shows the built-in text until the user changes it. Saves "" while it equals the built-in text,
-    /// so a better built-in prompt in a later version still reaches the user.
-    private var promptText: Binding<String> {
-        Binding(get: { summaryPrompt.isEmpty ? r.defaultSummaryPrompt : summaryPrompt },
-                set: { summaryPrompt = $0.trimmingCharacters(in: .whitespacesAndNewlines) == r.defaultSummaryPrompt ? "" : $0 })
-    }
 
     var body: some View {
         Form {
             Section("Speech model") {
                 let model = r.models.first { $0.id == modelID } ?? r.models.first
-                Picker("Model", selection: $modelID) {
+                Picker(selection: $modelID) {
                     if r.models.isEmpty { Text("Loading…").tag(modelID) }
                     ForEach(r.models, id: \.id) { Text($0.name).tag($0.id) }
+                } label: {
+                    Text("Model")
+                    Text("Turns the audio into text. It runs on this Mac.")
                 }
                 if let model {
                     HStack(alignment: .firstTextBaseline) {
@@ -1172,35 +1192,120 @@ struct TranscriptSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 }
-                Button("Edit Word List…", action: openWordList)
-                    .help("Open the word list: names and terms the speech model should spell right")
-            }
-            if transcribePath != nil {
-                Section {
-                    TextEditor(text: promptText)
-                        .font(.caption.monospaced())
-                        .frame(height: 220)
-                        .disabled(r.defaultSummaryPrompt.isEmpty && summaryPrompt.isEmpty)
-                    HStack {
-                        Text(summaryPrompt.isEmpty ? "Built-in instructions" : "Your own instructions")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Reset to Default") { summaryPrompt = "" }
-                            .help("Use the built-in instructions for the meeting notes again")
-                            .disabled(summaryPrompt.isEmpty)
-                    }
-                } header: {
-                    Text("Meeting notes instructions")
-                } footer: {
-                    Text("Claude gets these instructions with the transcript, the start time, the length, the speaker labels and the word list.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                LabeledContent {
+                    Button("Edit…", action: openWordList)
+                } label: {
+                    Text("Word list")
+                    Text("Names and terms the model must spell right, one per line. Add the ones it gets wrong.")
                 }
             }
         }
         .formStyle(.grouped)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Each Claude step: its name (sr-transcribe --prompt and --skill; "<name>Prompt", "<name>UseSkill" and
+/// "<name>Skill" in UserDefaults), its title, and what it does, gets and answers.
+let promptSettings: [(name: String, title: String, footer: String)] = [
+    ("fix", "Fix names and terms", "Fixes misheard names and terms. Gets the transcript and the word list. Answers with exact replacements, new words and speaker names."),
+    ("calendar", "Name from Google Calendar", "Finds the event at the time of the recording in your Google Calendar. In the prompt, {from} and {to} become the recording times. Keep the JSON answer, or this step fails."),
+    ("summary", "Meeting notes", "Writes the meeting notes. Gets the transcript, the time, the speakers and the word list. Answers with the notes in Markdown."),
+    ("followups", "Follow-ups", "Finds what you must do after the meeting. Gets the transcript and the word list. Answers with the list for the Follow-ups page."),
+    ("edit", "Change the transcript", "Changes the text as you ask, in Move to Archive and in Ask Claude > Change. Gets your request, the transcript and the notes. Answers with exact replacements."),
+    ("ask", "Ask Claude about a meeting", "Answers your question in Ask Claude. Gets the question, the transcript and the notes. Answers in Markdown."),
+]
+
+/// The user's prompt `name` from Settings, or nil for the built-in one.
+func customPrompt(_ name: String) -> String? {
+    let text = (UserDefaults.standard.string(forKey: name + "Prompt") ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.isEmpty ? nil : text
+}
+
+/// Each Claude step uses a prompt or one of the user's Claude skills.
+struct PromptsSettings: View {
+    @ObservedObject var r: Recorder
+    @AppStorage(Pref.skillTools) private var skillTools = ""
+
+    var body: some View {
+        Form {
+            Section {
+                TextField(text: $skillTools, prompt: Text("Bash(git log:*)"), axis: .vertical) {
+                    Text("Tools the skills may use")
+                    Text("One per line. With none, a skill can only read the meeting files. A skill uses these tools without asking you.")
+                }
+                .lineLimit(1...5)
+            } footer: {
+                Text("Each step uses a prompt or one of your Claude Code skills. A skill gets the same files and must give the same kind of answer.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(promptSettings, id: \.name) { s in
+                PromptEditor(name: s.name, title: s.title, footer: s.footer, builtIn: r.defaultPrompts[s.name] ?? "")
+            }
+        }
+        .formStyle(.grouped)
+        .frame(height: 560)
+    }
+}
+
+/// One Claude step: Prompt or Skill. The prompt shows the built-in text until the user changes it, and
+/// saves "" while it equals the built-in text, so a better built-in prompt in a later version still reaches the user.
+struct PromptEditor: View {
+    let title: String
+    let footer: String
+    let builtIn: String
+    @AppStorage private var custom: String
+    @AppStorage private var useSkill: Bool
+    @AppStorage private var skill: String
+
+    init(name: String, title: String, footer: String, builtIn: String) {
+        _custom = AppStorage(wrappedValue: "", name + "Prompt")
+        _useSkill = AppStorage(wrappedValue: false, name + "UseSkill")
+        _skill = AppStorage(wrappedValue: "", name + "Skill")
+        self.title = title
+        self.footer = footer
+        self.builtIn = builtIn
+    }
+
+    private var text: Binding<String> {
+        Binding(get: { custom.isEmpty ? builtIn : custom },
+                set: { custom = $0.trimmingCharacters(in: .whitespacesAndNewlines) == builtIn ? "" : $0 })
+    }
+
+    var body: some View {
+        Section {
+            Picker("Use", selection: $useSkill) {
+                Text("Prompt").tag(false)
+                Text("Skill").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if useSkill {
+                TextField(text: $skill, prompt: Text("my-skill")) {
+                    Text("Skill name")
+                    Text(skill.isEmpty ? "Empty: the step uses the prompt." : "A plugin skill has the plugin name in front, like plugin:skill.")
+                }
+            } else {
+                TextEditor(text: text)
+                    .font(.caption.monospaced())
+                    .frame(height: 180)
+                    .disabled(builtIn.isEmpty && custom.isEmpty)
+                HStack {
+                    Text(custom.isEmpty ? "Built-in prompt" : "Your own prompt")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Reset to Default") { custom = "" }
+                        .help("Use the built-in prompt again")
+                        .disabled(custom.isEmpty)
+                }
+            }
+        } header: {
+            Text(title)
+        } footer: {
+            Text(footer)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -1251,7 +1356,7 @@ struct ArchiveSettings: View {
     var body: some View {
         Form {
             Section("Archive") {
-                LabeledContent("Folder") {
+                LabeledContent {
                     HStack {
                         Text(tildePath(archiveDir().path)).lineLimit(1).truncationMode(.middle)
                         Button("Choose…", action: chooseArchiveDir)
@@ -1261,11 +1366,10 @@ struct ArchiveSettings: View {
                                 .help("Use ~/Documents/Meeting Archive again")
                         }
                     }
+                } label: {
+                    Text("Folder")
+                    Text("One folder per meeting, with transcript, notes and follow-ups. A new folder does not move old meetings.")
                 }
-                Text("Meetings you archive go here: one folder per meeting with transcript.txt, notes.md, followups.json and meeting.json. Meetings already there do not move.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 if let vault = wispVault() {
                     if archiveDir().standardizedFileURL == wispArchiveDir(vault).standardizedFileURL {
                         Text("The archive is in your Wisp vault, so Wisp shows the meetings as notes.")
@@ -1275,13 +1379,15 @@ struct ArchiveSettings: View {
                             .help("Move all meetings to \(tildePath(wispArchiveDir(vault).path)) and archive there from now on, so Wisp shows them")
                     }
                 }
-                LabeledContent("Text size") {
+                LabeledContent {
                     HStack {
                         Slider(value: $archiveFontSize, in: archiveFontSizes, step: 1)
                         Text("\(Int(archiveFontSize)) pt").monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
+                } label: {
+                    Text("Text size")
+                    Text("For notes and transcripts. ⌘+ and ⌘− also work.")
                 }
-                .help("Text size of the notes and transcripts. In the main window, ⌘+ and ⌘− also change it.")
             }
         }
         .formStyle(.grouped)
@@ -1294,7 +1400,7 @@ struct ClaudeSettings: View {
 
     var body: some View {
         Form {
-            Section("Claude Code") {
+            Section {
                 if let claudePath {
                     LabeledContent("Path", value: tildePath(claudePath))
                     LabeledContent("Version", value: r.claudeVersion.isEmpty ? "…" : r.claudeVersion)
@@ -1311,6 +1417,11 @@ struct ClaudeSettings: View {
                     Text("Not installed. Without it, the Claude steps are off. Get it at claude.com/claude-code")
                         .foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("Claude Code")
+            } footer: {
+                Text("The Claude steps use this login and its plan. When you are logged out, they are off.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

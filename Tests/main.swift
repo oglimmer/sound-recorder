@@ -191,6 +191,12 @@ assert(before[0].followUpsFile.lastPathComponent == "old.followups.json")
 // The pipeline settings: one main switch, steps in Settings.
 let prefs = UserDefaults(suiteName: "sr-check-\(UUID().uuidString)")!
 let def = PipelineSteps.current(claude: true, transcriber: true, prefs)
+prefs.set("/my-notes ", forKey: "summarySkill")
+assert(stepSkill("summary", prefs) == nil, "the switch is off")
+prefs.set(true, forKey: "summaryUseSkill")
+assert(stepSkill("summary", prefs) == "my-notes")
+prefs.set("", forKey: "summarySkill")
+assert(stepSkill("summary", prefs) == nil, "no name: the prompt")
 assert(def == PipelineSteps(trim: true, transcribe: true, fix: true, calendar: true, notes: false, followUps: false,
                             trashAudio: false, archive: false), "\(def)")
 assert(def.names == ["Transcript", "names and terms", "name from calendar"], "\(def.names)")
@@ -310,6 +316,9 @@ let calArgs = calendarLookupArgs(from: at("2026-12-02T16:59:00Z"), to: at("2026-
 assert(!calArgs.contains("--setting-sources") && !calArgs.contains("--strict-mcp-config"), "they hide the claude.ai connectors")
 assert(calArgs.contains(calendarTool) && calArgs.contains("ToolSearch") && !calArgs.contains(""), "\(calArgs)")
 assert(calArgs.last!.contains("between 2026-12-02T16:59:00Z and 2026-12-02T17:37:00Z"))
+let calSkill = calendarLookupArgs(from: at("2026-12-02T16:59:00Z"), to: at("2026-12-02T17:37:00Z"), skill: "cal", tools: ["Bash(date)"])
+assert(calSkill.last!.hasPrefix("/cal Find the events") && calSkill.contains("ToolSearch,Skill,Bash") && calSkill.contains(calendarTool), "\(calSkill)")
+assert(calendarLookupArgs(from: at("2026-12-02T16:59:00Z"), to: at("2026-12-02T17:37:00Z"), template: "a {from} b {to}").last == "a 2026-12-02T16:59:00Z b 2026-12-02T17:37:00Z")
 let calOut = #"{"type":"result","is_error":false,"result":"```json\n{\"events\":[{\"title\":\"1 : 1 Joel/Oli\",\"start\":\"2026-12-02T17:30:00+01:00\",\"end\":\"2026-12-02T18:00:00+01:00\",\"allDay\":false},{\"title\":\"iOS27 taskforce - weekly \",\"start\":\"2026-12-02T18:00:00+01:00\",\"end\":\"2026-12-02T18:30:00+01:00\",\"allDay\":false},{\"title\":\"Holiday\",\"start\":\"2026-12-02\",\"end\":\"2026-12-03\",\"allDay\":true}]}\n```"}"#
 guard case .events(let evs) = parseCalendarReply(calOut) else { fatalError("\(parseCalendarReply(calOut))") }
 assert(evs.count == 2 && evs[1].title == "iOS27 taskforce - weekly " && evs[1].start == at("2026-12-02T17:00:00Z"), "\(evs)")
