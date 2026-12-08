@@ -85,6 +85,8 @@ final class Recorder: ObservableObject {
     @Published var summarizing: Set<UUID> = []
     /// Jobs that move to the archive now (Claude edit, notes, copy).
     @Published var archiving: Set<UUID> = []
+    /// Jobs in another Claude step now (calendar, follow-ups), with what it does, for the status line.
+    @Published var steps: [UUID: String] = [:]
     /// The job the "Move to Archive" sheet is open for, and the name typed there.
     @Published var archiveSheet: Job?
     @Published var archiveName = ""
@@ -201,7 +203,7 @@ final class Recorder: ObservableObject {
 
     /// micUID: also record this input device ("" = no mic). Then catap and the mic each write a
     /// track to <name>.tracks/, and after Stop the app mixes them into <name>.wav.
-    func start(source: [String], label: String, trim: Bool, transcribe: Bool, fix: Bool, summarize: Bool, trashAudio: Bool, micUID: String) {
+    func start(source: [String], label: String, micUID: String) {
         guard let catapPath else { return }
         try? FileManager.default.createDirectory(at: outputDir, withIntermediateDirectories: true)
         let stamp = Date().formatted(.iso8601.year().month().day().time(includingFractionalSeconds: false))
@@ -283,8 +285,12 @@ final class Recorder: ObservableObject {
                     self.showLog = true
                     return
                 }
-                self.jobs.append(Job(name: label, file: file, trim: trim, transcribe: transcribe, fix: fix,
-                                     trashAudio: trashAudio, summarize: summarize, hasMic: mic != nil, micOffset: micOffset))
+                // The steps as they are set at Stop. Changes after this do not change the job.
+                let steps = PipelineSteps.current(claude: self.claudeReady, transcriber: transcribePath != nil)
+                self.jobs.append(Job(name: label, file: file, trim: steps.trim, transcribe: steps.transcribe, fix: steps.fix,
+                                     trashAudio: steps.trashAudio, summarize: steps.notes, nameFromCalendar: steps.calendar,
+                                     findFollowUps: steps.followUps, autoArchive: steps.archive,
+                                     hasMic: mic != nil, micOffset: micOffset))
                 self.pump()
             }
         }
@@ -301,7 +307,9 @@ final class Recorder: ObservableObject {
     // catap saves the file on Ctrl+C, so send SIGINT.
     func stop() { running?.interrupt() }
 
-    /// Starts the next waiting job, if no job runs now.
+    /// Starts the next waiting job, if no job runs now. The steps, in order: mix and trim, transcript
+    /// (with the name fix), name from the calendar, meeting notes, follow-ups, and the archive.
+    /// After a restart, each step that is done already is skipped.
     func pump() {
         guard !working, let i = jobs.firstIndex(where: { $0.state == .waiting }) else { return }
         working = true
@@ -310,27 +318,38 @@ final class Recorder: ObservableObject {
         let job = jobs[i]
         Task.detached {
             var j = job
+            let tag = "[\(j.file.deletingPathExtension().lastPathComponent)] "
             if !j.prepared {
                 j = self.prepare(j)
-                let step = j
-                await MainActor.run { self.update(step) }
+                await self.save(j)
             }
-            // After a restart, a job with a transcript only needs the notes.
             if j.state == .working, j.transcript == nil {
                 j = self.transcribe(j)
-                let step = j
-                await MainActor.run { self.update(step) }
+                await self.save(j)
+            }
+            if j.state == .working, j.nameFromCalendar == true, j.title == nil, let claudePath {
+                await self.setStep(job.id, "Looking in your calendar…")
+                if case .found(let title) = self.calendarName(j, claude: claudePath, tag: tag) { j.title = title }
+                await self.setStep(job.id, nil)
+                await self.save(j)
             }
             if j.state == .working, j.summarize == true, let txt = j.transcript, j.summary == nil,
                let claudePath, let transcribePath {
                 await MainActor.run { _ = self.summarizing.insert(job.id) }
-                let tag = "[\(j.file.deletingPathExtension().lastPathComponent)] "
                 if let problem = self.writeSummary(txt, claude: claudePath, transcribePath: transcribePath, tag: tag) {
                     j.problem = problem // the transcript is there, so the job is still done
                 } else {
                     j.summary = j.summaryFile
                 }
                 await MainActor.run { _ = self.summarizing.remove(job.id) }
+                await self.save(j)
+            }
+            if j.state == .working, j.findFollowUps == true, let txt = j.transcript, j.followUps == nil,
+               let claudePath, let transcribePath {
+                await self.setStep(job.id, "Finding your follow-ups…")
+                let (list, problem) = self.findFollowUps(txt, claude: claudePath, transcribePath: transcribePath, tag: tag)
+                if let list { j.followUps = list } else { j.problem = problem }
+                await self.setStep(job.id, nil)
             }
             if j.state == .working { j.state = .done }
             let end = j
@@ -338,9 +357,38 @@ final class Recorder: ObservableObject {
                 self.update(end)
                 self.working = false
                 self.refreshModels() // the first run downloads the model
+                if end.state == .done, end.autoArchive == true, end.transcript != nil {
+                    if end.problem == nil {
+                        self.autoArchive(end)
+                    } else {
+                        self.addLog(tag + "Not moved to the archive by itself, because of a problem: \(end.problem!)\n")
+                    }
+                }
                 self.pump()
             }
         }
+    }
+
+    /// Saves a step's result to the job list.
+    nonisolated private func save(_ job: Job) async {
+        await MainActor.run { self.update(job) }
+    }
+
+    nonisolated private func setStep(_ id: UUID, _ text: String?) async {
+        await MainActor.run { self.steps[id] = text }
+    }
+
+    /// True while Claude works on the job, or it moves to the archive.
+    func isBusy(_ id: UUID) -> Bool {
+        summarizing.contains(id) || archiving.contains(id) || steps[id] != nil
+    }
+
+    /// The last pipeline step: to the archive, named after the calendar event, else the notes title.
+    private func autoArchive(_ job: Job) {
+        let notes = job.summary.flatMap { try? String(contentsOf: $0, encoding: .utf8) }.flatMap(notesTitle)
+        let name = job.title ?? notes ?? job.name
+        addLog("[\(job.file.deletingPathExtension().lastPathComponent)] Moving to the archive by itself as: \(name)\n")
+        moveToArchive(job.id, name: name, prompt: "", writeNotes: job.summarize == true)
     }
 
     /// Changes the job in the list, if it is still there.
@@ -358,62 +406,76 @@ final class Recorder: ObservableObject {
 
     /// Takes done and failed jobs off the list. The files stay.
     func clearFinished() {
-        jobs.removeAll { $0.finished && !summarizing.contains($0.id) && !archiving.contains($0.id) }
+        jobs.removeAll { $0.finished && !isBusy($0.id) }
     }
 
-    /// Opens the "Move to Archive" sheet. Suggests the title of the meeting notes as the name, then
-    /// the title of the Google Calendar event at the time of the recording, if Claude finds one.
-    /// A name the user typed in the meantime stays. See docs/decisions/0009-*.md.
+    /// Opens the "Move to Archive" sheet. Suggests the calendar name the pipeline found, else the title
+    /// of the meeting notes, then the title of the Google Calendar event at the time of the recording,
+    /// if Claude finds one. A name the user typed in the meantime stays. See docs/decisions/0009-*.md.
     func askArchive(_ job: Job) {
         let notesName = (try? String(contentsOf: job.summaryFile, encoding: .utf8)).flatMap(notesTitle) ?? ""
-        archiveName = notesName
+        archiveName = job.title ?? notesName
         archiveSheet = job
-        calendarNote = nil
+        calendarNote = job.title == nil ? nil : "Name from your calendar."
         calendarBusy = false
         let lookup = UUID()
         calendarLookup = lookup
-        guard UserDefaults.standard.object(forKey: "nameFromCalendar") as? Bool ?? true,
-              claudeReady, let claudePath else { return }
-        let stem = job.file.deletingPathExtension().lastPathComponent
-        let start = recordingStart(stem) ?? job.created
-        let text = job.transcript.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        let end = start.addingTimeInterval(Double(transcriptMinutes(text) ?? 30) * 60)
-        let tag = "[\(stem)] "
+        guard job.title == nil, Pref.get(Pref.calendar), claudeReady, let claudePath else { return }
+        let tag = "[\(job.file.deletingPathExtension().lastPathComponent)] "
         calendarBusy = true
         calendarNote = "Looking in your calendar…"
         Task.detached {
-            // The claude.ai connectors load in the background, so a first try can find no calendar
-            // tool (seen on 2026-12-03; the same call worked again right after). Try up to 3 times.
-            var tried = self.lookUpCalendar(claude: claudePath, from: start, to: end)
-            for _ in 1..<3 {
-                guard case .problem(let why) = tried, !why.contains("60 seconds") else { break }
-                tried = self.lookUpCalendar(claude: claudePath, from: start, to: end)
-            }
-            let reply = tried
+            let found = self.calendarName(job, claude: claudePath, tag: tag)
             await MainActor.run {
                 guard self.calendarLookup == lookup else { return }
                 self.calendarBusy = false
-                switch reply {
-                case .events(let events):
-                    guard let event = pickCalendarEvent(events, start: start, end: end) else {
-                        self.calendarNote = "No calendar event at the time of this recording."
-                        self.addLog(tag + "Calendar: no event at the time of the recording (\(events.count) nearby).\n")
-                        return
-                    }
-                    let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                switch found {
+                case .found(let title):
+                    if let i = self.jobs.firstIndex(where: { $0.id == job.id }) { self.jobs[i].title = title }
                     if self.archiveName == notesName {
                         self.archiveName = title
                         self.calendarNote = "Name from your calendar."
                     } else {
                         self.calendarNote = "Your calendar says: \(title)"
                     }
-                    self.addLog(tag + "Calendar: \(title)\n")
-                case .problem(let why):
+                case .none:
+                    self.calendarNote = "No calendar event at the time of this recording."
+                case .failed:
                     self.calendarNote = "Could not read your calendar. Details are in the log."
-                    self.addLog(tag + "Calendar lookup failed: \(why)\n")
                 }
             }
         }
+    }
+
+    enum CalendarName { case found(String), none, failed }
+
+    /// The title of the Google Calendar event at the time of the job, from Claude. Off the main thread.
+    /// Writes what it found to the log.
+    nonisolated func calendarName(_ job: Job, claude: String, tag: String) -> CalendarName {
+        let start = recordingStart(job.file.deletingPathExtension().lastPathComponent) ?? job.created
+        let text = job.transcript.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        let end = start.addingTimeInterval(Double(transcriptMinutes(text) ?? 30) * 60)
+        // The claude.ai connectors load in the background, so a first try can find no calendar
+        // tool (seen on 2026-12-03; the same call worked again right after). Try up to 3 times.
+        var tried = lookUpCalendar(claude: claude, from: start, to: end)
+        for _ in 1..<3 {
+            guard case .problem(let why) = tried, !why.contains("60 seconds") else { break }
+            tried = lookUpCalendar(claude: claude, from: start, to: end)
+        }
+        let log: String, result: CalendarName
+        switch tried {
+        case .events(let events):
+            if let event = pickCalendarEvent(events, start: start, end: end) {
+                let title = event.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                (log, result) = ("Calendar: \(title)", .found(title))
+            } else {
+                (log, result) = ("Calendar: no event at the time of the recording (\(events.count) nearby).", .none)
+            }
+        case .problem(let why):
+            (log, result) = ("Calendar lookup failed: \(why)", .failed)
+        }
+        Task { @MainActor in self.addLog(tag + log + "\n") }
+        return result
     }
 
     /// Asks Claude for the Google Calendar events between `from` and `to`, through the claude.ai
@@ -451,16 +513,17 @@ final class Recorder: ObservableObject {
     /// Moves a transcribed job to the archive: Claude changes the transcript as `prompt` asks (if
     /// any), Claude writes meeting notes if there are none (or the text changed), the files are copied
     /// to a new meeting folder, and then the recording files go to the Trash. A failure changes nothing.
-    func moveToArchive(_ id: UUID, name: String, prompt: String) {
-        guard let job = jobs.first(where: { $0.id == id }), job.transcript != nil,
-              !archiving.contains(id), !summarizing.contains(id) else { return }
+    /// writeNotes: false = no new notes, only for the pipeline when its notes step is off.
+    func moveToArchive(_ id: UUID, name: String, prompt: String, writeNotes: Bool = true) {
+        guard let job = jobs.first(where: { $0.id == id }), job.transcript != nil, !isBusy(id) else { return }
         archiving.insert(id)
         if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].problem = nil }
         let claude = claudeReady ? claudePath : nil
         let dir = archiveDir()
         let tag = "[\(job.file.deletingPathExtension().lastPathComponent)] "
         Task.detached {
-            let (folder, problem) = self.archiveJob(job, name: name, prompt: prompt, claude: claude, dir: dir, tag: tag)
+            let (folder, problem) = self.archiveJob(job, name: name, prompt: prompt, writeNotes: writeNotes,
+                                                    claude: claude, dir: dir, tag: tag)
             await MainActor.run {
                 self.archiving.remove(id)
                 if let folder {
@@ -480,10 +543,9 @@ final class Recorder: ObservableObject {
     /// Moves a finished job's files (audio, tracks, transcript, notes) to the Trash and takes it off
     /// the list. For recordings not worth keeping. The Trash, not a delete, so they can come back.
     func trashJob(_ id: UUID) {
-        guard let job = jobs.first(where: { $0.id == id }), job.finished,
-              !archiving.contains(id), !summarizing.contains(id) else { return }
+        guard let job = jobs.first(where: { $0.id == id }), job.finished, !isBusy(id) else { return }
         let fm = FileManager.default
-        var files = [job.file, job.tracks, job.transcriptFile, job.summaryFile]
+        var files = [job.file, job.tracks, job.transcriptFile, job.summaryFile, job.followUpsFile]
         if let txt = job.transcript {
             files += [txt, txt.deletingPathExtension().appendingPathExtension("original.txt")]
         }
@@ -499,7 +561,8 @@ final class Recorder: ObservableObject {
     }
 
     /// The work of moveToArchive, off the main thread. Returns the meeting folder, or a problem.
-    nonisolated func archiveJob(_ job: Job, name: String, prompt: String, claude: String?, dir: URL, tag: String) -> (URL?, String?) {
+    nonisolated func archiveJob(_ job: Job, name: String, prompt: String, writeNotes: Bool, claude: String?,
+                                dir: URL, tag: String) -> (URL?, String?) {
         let fm = FileManager.default
         guard let txt = job.transcript, fm.fileExists(atPath: txt.path) else { return (nil, "The transcript file is missing.") }
         let original = txt.deletingPathExtension().appendingPathExtension("original.txt")
@@ -515,7 +578,7 @@ final class Recorder: ObservableObject {
             edited = (try? Data(contentsOf: txt)) != before
         }
         var notes: URL? = fm.fileExists(atPath: job.summaryFile.path) ? job.summaryFile : nil
-        if notes == nil || edited, let claude, let transcribePath {
+        if (notes == nil && writeNotes) || (notes != nil && edited), let claude, let transcribePath {
             if let problem = writeSummary(txt, claude: claude, transcribePath: transcribePath, tag: tag) { return (nil, problem) }
             notes = job.summaryFile
         }
@@ -528,12 +591,13 @@ final class Recorder: ObservableObject {
         let folder: URL
         do {
             folder = try writeArchiveFolder(in: dir, meta: meta, transcript: txt,
-                                            original: fm.fileExists(atPath: original.path) ? original : nil, notes: notes)
+                                            original: fm.fileExists(atPath: original.path) ? original : nil, notes: notes,
+                                            followUps: job.followUps)
         } catch {
             return (nil, "Could not write to the archive: \(error.localizedDescription)")
         }
         // The archive has a copy now. The Trash, not a delete, so the recording can still come back.
-        for f in [txt, original, job.summaryFile, job.file, job.tracks] where fm.fileExists(atPath: f.path) {
+        for f in [txt, original, job.summaryFile, job.followUpsFile, job.file, job.tracks] where fm.fileExists(atPath: f.path) {
             try? fm.trashItem(at: f, resultingItemURL: nil)
         }
         return (folder, nil)
@@ -658,7 +722,7 @@ final class Recorder: ObservableObject {
     /// Can run while another job is transcribed: Claude runs off this Mac.
     func summary(_ id: UUID) {
         guard let job = jobs.first(where: { $0.id == id }), let txt = job.transcript,
-              let transcribePath, let claudePath, !summarizing.contains(id), !archiving.contains(id) else { return }
+              let transcribePath, let claudePath, !isBusy(id) else { return }
         let dest = job.summaryFile
         if FileManager.default.fileExists(atPath: dest.path) {
             if job.summary != dest { update({ var j = job; j.summary = dest; return j }()) }
@@ -692,6 +756,45 @@ final class Recorder: ObservableObject {
         if failed == nil, FileManager.default.fileExists(atPath: dest.path) { return nil }
         if let failed { Task { @MainActor in self.addLog(tagLines(failed, tag)) } }
         return lastProblem(output) ?? "The summary failed. Open the log for details."
+    }
+
+    /// Claude finds my follow-ups in a recording that has a transcript (the Find Follow-ups button).
+    func followUps(_ id: UUID) {
+        guard let job = jobs.first(where: { $0.id == id }), let txt = job.transcript,
+              let transcribePath, let claudePath, !isBusy(id) else { return }
+        steps[id] = "Finding your follow-ups…"
+        if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].problem = nil }
+        let tag = "[\(job.file.deletingPathExtension().lastPathComponent)] "
+        Task.detached {
+            let (list, problem) = self.findFollowUps(txt, claude: claudePath, transcribePath: transcribePath, tag: tag)
+            await MainActor.run {
+                self.steps[id] = nil
+                guard let i = self.jobs.firstIndex(where: { $0.id == id }) else { return }
+                if let list {
+                    self.jobs[i].followUps = list
+                    if !list.isEmpty { self.selection = .followUps }
+                } else {
+                    self.jobs[i].problem = problem
+                }
+            }
+        }
+    }
+
+    /// Claude finds my follow-ups in the transcript. Off the main thread. Returns them, or a problem.
+    nonisolated func findFollowUps(_ txt: URL, claude: String, transcribePath: String, tag: String) -> ([FollowUp]?, String?) {
+        let dest = txt.deletingPathExtension().appendingPathExtension("followups.json")
+        defer { try? FileManager.default.removeItem(at: dest) }
+        let (output, failed) = runHelper(transcribePath, [txt.path, "--followups", "--claude", claude, "--words", wordsFile.path], tag: tag)
+        if failed == nil, let list = (try? String(contentsOf: dest, encoding: .utf8)).flatMap(parseFollowUps) {
+            return (list, nil)
+        }
+        if let failed { Task { @MainActor in self.addLog(tagLines(failed, tag)) } }
+        return (nil, lastProblem(output) ?? "Finding the follow-ups failed. Open the log for details.")
+    }
+
+    /// Saves my changes to a recording's follow-ups (Follow-ups page).
+    func setFollowUps(_ id: UUID, _ list: [FollowUp]) {
+        if let i = jobs.firstIndex(where: { $0.id == id }) { jobs[i].followUps = list }
     }
 
     /// Runs a tool, adds its output to the log line by line with `tag`, and waits.
@@ -730,13 +833,18 @@ final class Recorder: ObservableObject {
 /// The record button itself is at the bottom of the sidebar, so it is there on every page.
 struct ContentView: View {
     @ObservedObject var r: Recorder
-    @AppStorage("trimSilence") private var trim = true
-    @AppStorage("transcribe") private var transcribe = true
-    @AppStorage("fixWithClaude") private var fixWithClaude = true
-    @AppStorage("trashAudio") private var trashAudio = false
-    @AppStorage("autoSummary") private var autoSummary = false
+    @AppStorage(Pref.pipeline.0) private var pipeline = Pref.pipeline.1
+    // Not used here, but a change in Settings redraws the list of steps.
+    @AppStorage(Pref.trim.0) private var trim = Pref.trim.1
+    @AppStorage(Pref.transcribe.0) private var transcribe = Pref.transcribe.1
+    @AppStorage(Pref.fix.0) private var fix = Pref.fix.1
+    @AppStorage(Pref.calendar.0) private var calendar = Pref.calendar.1
+    @AppStorage(Pref.notes.0) private var notes = Pref.notes.1
+    @AppStorage(Pref.followUps.0) private var followUps = Pref.followUps.1
+    @AppStorage(Pref.trashAudio.0) private var trashAudio = Pref.trashAudio.1
+    @AppStorage(Pref.archive.0) private var autoArchive = Pref.archive.1
 
-    /// Only a running recording locks the settings. Jobs in the queue keep the settings they had at Stop.
+    /// Only a running recording locks the source. Jobs in the queue keep the steps they had at Stop.
     private var busy: Bool { r.running != nil }
 
     var body: some View {
@@ -806,38 +914,38 @@ struct ContentView: View {
         .disabled(busy)
     }
 
+    /// Only the main switch. The steps are in Settings > Pipeline.
     private var afterSection: some View {
         Section("After recording") {
-            Toggle("Trim silence at start and end", isOn: $trim)
-            Toggle("Write a transcript", isOn: $transcribe)
+            Toggle("Run the transcript pipeline", isOn: $pipeline)
                 .disabled(transcribePath == nil)
-            if transcribePath == nil {
-                Text("The transcription helper is not installed. In a clone of this repo, run: uv tool install ./transcribe")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            } else if transcribe {
-                Toggle("Fix names and terms with Claude", isOn: r.claudeReady ? $fixWithClaude : .constant(false))
-                    .disabled(!r.claudeReady)
-                    .help("Claude finds misheard names and terms, fixes only those places, and adds new words to the word list. The transcript text goes to Claude.")
-                if claudePath == nil {
-                    Text("Claude Code is not installed, so this is off.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else if !r.claudeReady {
-                    Text("Claude Code is not logged in, so this is off. In Terminal, run: claude, then /login")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                .help("After Stop: the transcript, and the steps you picked in Settings > Pipeline")
+            Group {
+                if transcribePath == nil {
+                    Text("The transcription helper is not installed. In a clone of this repo, run: uv tool install ./transcribe")
                         .textSelection(.enabled)
+                } else {
+                    let steps = PipelineSteps.current(claude: r.claudeReady, transcriber: true)
+                    if steps.transcribe {
+                        Text("Steps: " + steps.names.joined(separator: ", ") + ".")
+                    } else {
+                        Text(pipeline ? "Write a transcript is off in Settings, so only the audio is saved."
+                                      : "Only the audio is saved.")
+                    }
+                    if steps.transcribe, !r.claudeReady {
+                        Text(claudePath == nil ? "Claude Code is not installed, so the Claude steps are off."
+                                               : "Claude Code is not logged in, so the Claude steps are off. In Terminal, run: claude, then /login")
+                            .textSelection(.enabled)
+                    }
                 }
-                Toggle("Write meeting notes with Claude", isOn: r.claudeReady ? $autoSummary : .constant(false))
-                    .disabled(!r.claudeReady)
-                    .help("After the transcript, Claude writes meeting notes: summary, decisions, action items. Same as the Summary button, but always. The transcript text goes to Claude.")
-                Toggle("Move the audio to the Trash after the transcript", isOn: $trashAudio)
-                    .help("Keeps only the transcript. Only if the transcript was written.")
             }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            SettingsLink { Text("Change the Steps…") }
+                .help("Open Settings > Pipeline")
         }
-        .disabled(busy)
+        // Not locked while recording: the job takes the steps at Stop.
     }
 
     private func refresh() { r.reloadSources() }
@@ -914,6 +1022,8 @@ struct AppCommands: Commands {
                 .keyboardShortcut("1", modifiers: .command)
             Button("Meeting Archive") { show(r.archive.results.first.map { .meeting($0.id) } ?? .recorder) }
                 .keyboardShortcut("2", modifiers: .command)
+            Button("Follow-ups") { show(.followUps) }
+                .keyboardShortcut("3", modifiers: .command)
         }
     }
 
@@ -924,30 +1034,108 @@ struct AppCommands: Commands {
     }
 }
 
-/// Opened with Sound Recorder > Settings (⌘,).
+/// Opened with Sound Recorder > Settings (⌘,), or Change the Steps on the New Recording page.
 struct SettingsView: View {
+    @ObservedObject var r: Recorder
+
+    var body: some View {
+        TabView {
+            PipelineSettings(r: r)
+                .tabItem { Label("Pipeline", systemImage: "arrow.down.forward.and.arrow.up.backward") }
+            TranscriptSettings(r: r)
+                .tabItem { Label("Transcript", systemImage: "text.bubble") }
+            ArchiveSettings(r: r)
+                .tabItem { Label("Archive", systemImage: "archivebox") }
+            ClaudeSettings(r: r)
+                .tabItem { Label("Claude Code", systemImage: "sparkles") }
+        }
+        .frame(width: 500)
+    }
+}
+
+/// What happens after Stop. Each recording keeps the steps it had at Stop (Job).
+struct PipelineSettings: View {
+    @ObservedObject var r: Recorder
+    @AppStorage(Pref.pipeline.0) private var pipeline = Pref.pipeline.1
+    @AppStorage(Pref.trim.0) private var trim = Pref.trim.1
+    @AppStorage(Pref.transcribe.0) private var transcribe = Pref.transcribe.1
+    @AppStorage(Pref.fix.0) private var fix = Pref.fix.1
+    @AppStorage(Pref.calendar.0) private var calendar = Pref.calendar.1
+    @AppStorage(Pref.notes.0) private var notes = Pref.notes.1
+    @AppStorage(Pref.followUps.0) private var followUps = Pref.followUps.1
+    @AppStorage(Pref.trashAudio.0) private var trashAudio = Pref.trashAudio.1
+    @AppStorage(Pref.archive.0) private var autoArchive = Pref.archive.1
+
+    private var transcriptOn: Bool { pipeline && transcribe && transcribePath != nil }
+    private var claudeOn: Bool { transcriptOn && r.claudeReady }
+    /// A Claude step shows off while Claude Code is not ready.
+    private func claudeStep(_ b: Binding<Bool>) -> Binding<Bool> { r.claudeReady ? b : .constant(false) }
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Run the transcript pipeline", isOn: $pipeline)
+                    .disabled(transcribePath == nil)
+                    .help("The same switch as on the New Recording page")
+            } footer: {
+                Text("The switch is also on the New Recording page. Each recording keeps the steps it had when you clicked Stop.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Audio") {
+                Toggle("Trim silence at start and end", isOn: $trim)
+                    .help("Cuts silent parts at the start and the end. Also when the pipeline is off.")
+            }
+            Section {
+                Toggle("Write a transcript", isOn: $transcribe)
+                    .disabled(transcribePath == nil || !pipeline)
+                    .help("The speech model on this Mac turns the recording into text. The other steps need it.")
+                if transcribePath == nil {
+                    caption("The transcription helper is not installed. In a clone of this repo, run: uv tool install ./transcribe")
+                }
+                Group {
+                    Toggle("Fix names and terms with Claude", isOn: claudeStep($fix))
+                        .help("Claude finds misheard names and terms, fixes only those places, and adds new words to the word list. The transcript text goes to Claude.")
+                    Toggle("Name the recording from Google Calendar", isOn: claudeStep($calendar))
+                        .help("Claude reads your Google Calendar at the time of the recording and uses the event title as the name. Only the time goes to Claude, not the transcript.")
+                    Toggle("Write meeting notes with Claude", isOn: claudeStep($notes))
+                        .help("Claude writes meeting notes: summary, decisions, action items. The transcript text goes to Claude.")
+                    Toggle("Find my follow-ups with Claude", isOn: claudeStep($followUps))
+                        .help("Claude lists what you have to do after the meeting. You confirm each one, or change its wording, on the Follow-ups page. The transcript text goes to Claude.")
+                }
+                .disabled(!claudeOn)
+                if claudePath == nil {
+                    caption("Claude Code is not installed, so the Claude steps are off.")
+                } else if !r.claudeReady {
+                    caption("Claude Code is not logged in, so the Claude steps are off. In Terminal, run: claude, then /login")
+                } else if calendar {
+                    caption("The calendar name needs the Google Calendar connector in claude.ai (Settings > Connectors). Claude may only read events.")
+                }
+                Toggle("Move the audio to the Trash after the transcript", isOn: $trashAudio)
+                    .disabled(!transcriptOn)
+                    .help("Keeps only the text. Only if the transcript was written. You can put the audio back from the Trash.")
+                Toggle("Move to the archive", isOn: $autoArchive)
+                    .disabled(!transcriptOn)
+                    .help("When the other steps are done, the recording moves to the archive by itself, named after the calendar event, else after the notes. Not if a step had a problem.")
+            } header: {
+                Text("Steps, in this order")
+            }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// The speech model, the word list and the instructions for the meeting notes.
+struct TranscriptSettings: View {
     @ObservedObject var r: Recorder
     @AppStorage("modelID") private var modelID = ""
     /// The user's summary instructions. "" = use the built-in ones (r.defaultSummaryPrompt).
     @AppStorage("summaryPrompt") private var summaryPrompt = ""
-    /// "" = the default (defaultArchiveDir). Read by archiveDir().
-    @AppStorage("archiveDir") private var archiveDirPath = ""
-    /// Read by Recorder.askArchive.
-    @AppStorage("nameFromCalendar") private var nameFromCalendar = true
-    @AppStorage(archiveFontSizeKey) private var archiveFontSize = 15.0
-
-    private func chooseArchiveDir() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.directoryURL = archiveDir()
-        panel.prompt = "Use as Archive"
-        if panel.runModal() == .OK, let url = panel.url {
-            archiveDirPath = url.path
-            r.archive.reload()
-        }
-    }
 
     /// Shows the built-in text until the user changes it. Saves "" while it equals the built-in text,
     /// so a better built-in prompt in a later version still reaches the user.
@@ -958,7 +1146,7 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Transcript") {
+            Section("Speech model") {
                 let model = r.models.first { $0.id == modelID } ?? r.models.first
                 Picker("Model", selection: $modelID) {
                     if r.models.isEmpty { Text("Loading…").tag(modelID) }
@@ -999,17 +1187,69 @@ struct SettingsView: View {
                             .foregroundStyle(.secondary)
                         Spacer()
                         Button("Reset to Default") { summaryPrompt = "" }
-                            .help("Use the built-in summary instructions again")
+                            .help("Use the built-in instructions for the meeting notes again")
                             .disabled(summaryPrompt.isEmpty)
                     }
                 } header: {
-                    Text("Summary instructions")
+                    Text("Meeting notes instructions")
                 } footer: {
                     Text("Claude gets these instructions with the transcript, the start time, the length, the speaker labels and the word list.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// Where archived meetings go, and how big their text shows.
+struct ArchiveSettings: View {
+    @ObservedObject var r: Recorder
+    /// "" = the default (defaultArchiveDir). Read by archiveDir().
+    @AppStorage("archiveDir") private var archiveDirPath = ""
+    @AppStorage(archiveFontSizeKey) private var archiveFontSize = 15.0
+
+    private func chooseArchiveDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = archiveDir()
+        panel.prompt = "Use as Archive"
+        if panel.runModal() == .OK, let url = panel.url {
+            archiveDirPath = url.path
+            r.archive.reload()
+        }
+    }
+
+    /// Asks first: the meetings, transcripts too, land in the vault, and Wisp's vault may be a git repo.
+    private func moveIntoWisp(_ vault: URL) {
+        let from = archiveDir(), to = wispArchiveDir(vault)
+        let ask = NSAlert()
+        ask.messageText = "Move the archive into Wisp?"
+        ask.informativeText = "All meetings move from \(tildePath(from.path)) to \(tildePath(to.path)), and new ones go there. Wisp then shows them as notes.\n\nTranscripts and notes are then part of the vault. If the vault is a git repository, they get committed and pushed with it unless you list Meetings/ in its .gitignore."
+        ask.addButton(withTitle: "Move")
+        ask.addButton(withTitle: "Cancel")
+        guard ask.runModal() == .alertFirstButtonReturn else { return }
+        do {
+            let n = try moveArchive(from: from, to: to)
+            archiveDirPath = to.path
+            // The meeting folders have new paths.
+            if case .meeting = r.selection { r.selection = .recorder }
+            r.addLog("Moved \(n) meetings to \(to.path)\n")
+        } catch {
+            let fail = NSAlert()
+            fail.messageText = "Could not move all meetings"
+            fail.informativeText = "\(error.localizedDescription)\n\nMeetings that moved are in \(tildePath(to.path)); the others are still in \(tildePath(from.path))."
+            fail.runModal()
+        }
+        r.archive.reload()
+    }
+
+    var body: some View {
+        Form {
             Section("Archive") {
                 LabeledContent("Folder") {
                     HStack {
@@ -1022,23 +1262,38 @@ struct SettingsView: View {
                         }
                     }
                 }
-                Text("Meetings you archive go here: one folder per meeting with transcript.txt, notes.md and meeting.json. Meetings already there do not move.")
+                Text("Meetings you archive go here: one folder per meeting with transcript.txt, notes.md, followups.json and meeting.json. Meetings already there do not move.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let vault = wispVault() {
+                    if archiveDir().standardizedFileURL == wispArchiveDir(vault).standardizedFileURL {
+                        Text("The archive is in your Wisp vault, so Wisp shows the meetings as notes.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } else {
+                        Button("Move the Archive into Wisp…") { moveIntoWisp(vault) }
+                            .help("Move all meetings to \(tildePath(wispArchiveDir(vault).path)) and archive there from now on, so Wisp shows them")
+                    }
+                }
                 LabeledContent("Text size") {
                     HStack {
                         Slider(value: $archiveFontSize, in: archiveFontSizes, step: 1)
                         Text("\(Int(archiveFontSize)) pt").monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
                 }
-                .help("Text size of the notes and transcript in the Meeting Archive window. There, ⌘+ and ⌘− also change it.")
-                Toggle("Name meetings from Google Calendar", isOn: r.claudeReady ? $nameFromCalendar : .constant(false))
-                    .disabled(!r.claudeReady)
-                    .help("When you archive a recording, Claude reads your Google Calendar at that time and puts the event title in the name field. Only the time goes to Claude, not the transcript.")
-                Text("Needs the Google Calendar connector in claude.ai (Settings > Connectors). Claude may only read events.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                .help("Text size of the notes and transcripts. In the main window, ⌘+ and ⌘− also change it.")
             }
+        }
+        .formStyle(.grouped)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct ClaudeSettings: View {
+    @ObservedObject var r: Recorder
+
+    var body: some View {
+        Form {
             Section("Claude Code") {
                 if let claudePath {
                     LabeledContent("Path", value: tildePath(claudePath))
@@ -1053,13 +1308,12 @@ struct SettingsView: View {
                     Button("Check Again", action: r.refreshClaude)
                         .help("Check the Claude Code version and login again")
                 } else {
-                    Text("Not installed. Without it, names and terms are not fixed. Get it at claude.com/claude-code")
+                    Text("Not installed. Without it, the Claude steps are off. Get it at claude.com/claude-code")
                         .foregroundStyle(.secondary)
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
-        .fixedSize()
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

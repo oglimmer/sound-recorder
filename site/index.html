@@ -121,7 +121,7 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
 <section class="part" id="after-stop">
   <div class="wrap">
     <h2>After you click Stop</h2>
-    <p>You can start the next recording at once. A queue does these steps one job at a time, also while you record. You pick which steps run in Settings.
+    <p>You can start the next recording at once. A queue does these steps one job at a time, also while you record. One switch turns the pipeline on or off; you pick its steps in Settings.
       If you quit the app, the queue goes on at the next start.</p>
     <ol class="steps">
       <li><h3>Mix the two tracks</h3><p>If you record your microphone too, the call audio and your microphone line up to within a few milliseconds and become one WAV file.</p></li>
@@ -130,6 +130,7 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
       <li><h3>Tell the voices apart</h3><p>A local speaker model splits up to 8 voices. Your microphone is always “Me”.</p></li>
       <li><h3>Fix names and terms</h3><p>Claude changes only misheard names and terms, and lists each change. Your word list helps the speech model spell them.</p></li>
       <li><h3>Write meeting notes</h3><p>Claude writes a short summary next to the transcript.</p></li>
+      <li><h3>Find your follow-ups</h3><p>Claude lists what you have to do after the meeting. You confirm each one, or change its wording, before it counts.</p></li>
       <li><h3>Put it in the archive</h3><p>One folder per meeting, named from your calendar event. Search all meetings in the app, or ask Claude Code about them.</p></li>
     </ol>
   </div>
@@ -151,7 +152,7 @@ footer { border-top: 1px solid var(--rule); padding: 2rem 0 3rem; font-size: .93
       <div class="away">
         <h3>Goes to Anthropic, if you turn it on</h3>
         <ul>
-          <li>The transcript text, to fix names and to write notes. This uses your own Claude Code login.</li>
+          <li>The transcript text, to fix names, to write notes and to find your follow-ups. This uses your own Claude Code login.</li>
           <li>The time of the recording, to find the meeting name in your Google Calendar.</li>
         </ul>
       </div>

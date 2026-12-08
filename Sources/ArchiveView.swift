@@ -26,6 +26,8 @@ final class ArchiveStore: ObservableObject {
     @Published var answerAdded = false
     /// Shows "Copied" for a moment after Copy Prompt.
     @Published var copied = false
+    /// What went wrong on the Follow-ups page (save, or the hand-over to Wisp). nil = nothing.
+    @Published var followUpProblem: String?
 
     var results: [ArchiveEntry] { entries.filter { archiveMatches($0, query) } }
 
@@ -79,6 +81,11 @@ final class ArchiveStore: ObservableObject {
         }
         reload()
         return folder
+    }
+
+    /// For setFollowUps: the file is written, so change only the list in memory.
+    func replaceFollowUps(at i: Int, _ list: [FollowUp]) {
+        entries[i].followUps = list
     }
 
     /// To the Trash, so it can come back.

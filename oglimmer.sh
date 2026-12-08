@@ -28,7 +28,7 @@ EOF
 }
 
 build() {
-  swiftc -Onone Sources/Parse.swift Sources/Trim.swift Sources/Mix.swift Sources/Queue.swift Sources/Archive.swift Tests/main.swift -o .parse-check
+  swiftc -Onone Sources/Parse.swift Sources/Trim.swift Sources/Mix.swift Sources/Queue.swift Sources/Archive.swift Sources/FollowUps.swift Tests/main.swift -o .parse-check
   ./.parse-check
   rm -f .parse-check
 

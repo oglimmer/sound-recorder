@@ -5,6 +5,8 @@ import SwiftUI
 enum SidebarItem: Hashable {
     /// The "New Recording" page: source and after-recording settings.
     case recorder
+    /// The follow-ups from all recordings and meetings, to confirm.
+    case followUps
     /// A recording in the queue or done (Job.id).
     case job(UUID)
     /// A meeting in the archive (ArchiveEntry.id, its folder path).
@@ -49,12 +51,12 @@ struct MainView: View {
         .toolbar {
             ToolbarItemGroup {
                 FontSizeButtons()
-                    .disabled(r.selection == .recorder || r.selection == nil)
+                    .disabled(!r.selection.showsText)
                 // ⌘F is in the Edit menu (AppCommands).
                 Button { documentFind(.showFindInterface) } label: {
                     Label("Find in Text", systemImage: "text.magnifyingglass")
                 }
-                .disabled(r.selection == .recorder || r.selection == nil)
+                .disabled(!r.selection.showsText)
                 .help("Find in the notes or the transcript (⌘F). ⌘G finds the next one.")
                 Button(action: a.copyPrompt) {
                     Label(a.copied ? "Copied" : "Copy Prompt for Claude Code", systemImage: a.copied ? "checkmark" : "doc.on.clipboard")
@@ -88,6 +90,8 @@ struct MainView: View {
         switch r.selection {
         case .recorder:
             ContentView(r: r)
+        case .followUps:
+            FollowUpsView(r: r, a: a)
         case .job(let id):
             if let job = r.jobs.first(where: { $0.id == id }) {
                 JobDetail(r: r, a: a, job: job)
@@ -119,6 +123,10 @@ struct Sidebar: View {
             if !searching {
                 Label("New Recording", systemImage: "waveform.badge.mic")
                     .tag(SidebarItem.recorder)
+                Label("Follow-ups", systemImage: "checklist")
+                    .badge(followUpsToConfirm(r, a))
+                    .tag(SidebarItem.followUps)
+                    .help("What you have to do after your meetings. Confirm what Claude found.")
 
                 if !r.jobs.isEmpty {
                     Section {
@@ -168,7 +176,7 @@ struct Sidebar: View {
         if job.finished {
             Divider()
             Button("Move to Trash") { r.trashJob(job.id) }
-                .disabled(r.summarizing.contains(job.id) || r.archiving.contains(job.id))
+                .disabled(r.isBusy(job.id))
         }
     }
 
@@ -186,6 +194,16 @@ struct Sidebar: View {
     }
 }
 
+extension Optional where Wrapped == SidebarItem {
+    /// A page with notes or a transcript, for Find and the text size buttons.
+    var showsText: Bool {
+        switch self {
+        case .job, .meeting: true
+        default: false
+        }
+    }
+}
+
 extension Job {
     /// The file Finder shows for this recording: the audio, or the transcript if the audio is gone.
     var shownFile: URL { audioTrashed ? (transcript ?? file) : file }
@@ -194,11 +212,6 @@ extension Job {
 /// The bottom of the sidebar: the record button, the time, and what is happening.
 struct RecordBar: View {
     @ObservedObject var r: Recorder
-    @AppStorage("trimSilence") private var trim = true
-    @AppStorage("transcribe") private var transcribe = true
-    @AppStorage("fixWithClaude") private var fixWithClaude = true
-    @AppStorage("trashAudio") private var trashAudio = false
-    @AppStorage("autoSummary") private var autoSummary = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var recording: Bool { r.running != nil }
@@ -283,9 +296,7 @@ struct RecordBar: View {
                 r.problem = MicError.noPermission.errorDescription
                 return
             }
-            r.start(source: source, label: label, trim: trim, transcribe: transcribe,
-                    fix: fixWithClaude && r.claudeReady, summarize: autoSummary && r.claudeReady,
-                    trashAudio: trashAudio, micUID: mic)
+            r.start(source: source, label: label, micUID: mic)
         }
     }
 }
@@ -299,7 +310,7 @@ struct JobRow: View {
         HStack(spacing: 8) {
             icon.frame(width: 16)
             VStack(alignment: .leading, spacing: 1) {
-                Text(job.name).lineLimit(1).truncationMode(.middle)
+                Text(job.displayName).lineLimit(1).truncationMode(.middle)
                 HStack(spacing: 4) {
                     Text(job.created.formatted(date: .omitted, time: .shortened))
                     jobStatus(r, job).lineLimit(1)
@@ -313,7 +324,7 @@ struct JobRow: View {
     }
 
     @ViewBuilder private var icon: some View {
-        if r.summarizing.contains(job.id) || r.archiving.contains(job.id) {
+        if r.isBusy(job.id) {
             ProgressView().controlSize(.small)
         } else {
             switch job.state {
@@ -332,6 +343,7 @@ struct JobRow: View {
 func jobStatus(_ r: Recorder, _ job: Job) -> Text {
     if r.archiving.contains(job.id) { return Text("Moving to the archive…") }
     if r.summarizing.contains(job.id) { return Text("Writing notes…") }
+    if let step = r.steps[job.id] { return Text(step) }
     switch job.state {
     case .waiting: return Text("Waiting")
     case .working: return Text(job.prepared ? "Writing the transcript…" : "Mixing and trimming…")
@@ -339,6 +351,7 @@ func jobStatus(_ r: Recorder, _ job: Job) -> Text {
     case .done:
         if job.problem != nil { return Text("Done, with a problem").foregroundColor(.orange) }
         if job.transcript == nil { return Text("Saved") }
+        if let n = job.followUps?.count, n > 0 { return Text("\(n) follow-up\(n == 1 ? "" : "s") to confirm") }
         return Text(job.summary == nil ? "Transcript" : "Transcript and notes")
     }
 }
@@ -350,11 +363,11 @@ struct JobDetail: View {
     let job: Job
 
     private var summarizing: Bool { r.summarizing.contains(job.id) }
-    private var archiving: Bool { r.archiving.contains(job.id) }
+    private var busy: Bool { r.isBusy(job.id) }
     private var text: JobText? { r.jobText?.key.id == job.id ? r.jobText : nil }
 
     var body: some View {
-        DocumentPage(title: job.name, facts: facts, problem: job.problem,
+        DocumentPage(title: job.displayName, facts: facts, problem: job.problem,
                      notes: text?.notes, transcript: text?.transcript,
                      showTranscript: $a.showTranscript,
                      empty: { empty }, actions: { actions })
@@ -362,6 +375,7 @@ struct JobDetail: View {
 
     private var facts: String {
         var parts = [job.created.formatted(date: .complete, time: .shortened)]
+        if job.title != nil { parts.append(job.name) }
         if job.hasMic { parts.append("with microphone") }
         return parts.joined(separator: ", ")
     }
@@ -384,7 +398,7 @@ struct JobDetail: View {
             case .done:
                 Image(systemName: "waveform").font(.largeTitle).foregroundStyle(.secondary)
                 Text("Saved without a transcript").font(.title3)
-                Text("Write a transcript was off when you stopped this recording.").foregroundStyle(.secondary)
+                Text("The transcript pipeline was off when you stopped this recording.").foregroundStyle(.secondary)
             }
         }
         .multilineTextAlignment(.center)
@@ -398,19 +412,29 @@ struct JobDetail: View {
             Button { r.summary(job.id) } label: {
                 if summarizing { ProgressView().controlSize(.small) } else { Text("Write Notes") }
             }
-            .disabled(summarizing || archiving)
+            .disabled(busy)
             .help("Claude writes meeting notes: summary, decisions, action items. The transcript text goes to Claude.")
+        }
+        FollowUpsButton(r: r, items: job.followUps)
+        if job.transcript != nil, job.followUps == nil, job.state == .done, transcribePath != nil, r.claudeReady {
+            Button {
+                r.followUps(job.id)
+            } label: {
+                if r.steps[job.id] != nil { ProgressView().controlSize(.small) } else { Text("Find Follow-ups") }
+            }
+            .disabled(busy)
+            .help("Claude lists what you have to do after this meeting. You confirm them on the Follow-ups page. The transcript text goes to Claude.")
         }
         if job.transcript != nil, job.state == .done {
             Button { r.askArchive(job) } label: {
-                if archiving { ProgressView().controlSize(.small) } else { Text("Move to Archive…") }
+                if r.archiving.contains(job.id) { ProgressView().controlSize(.small) } else { Text("Move to Archive…") }
             }
-            .disabled(summarizing || archiving)
+            .disabled(busy)
             .help("Give the meeting a name, and optionally let Claude change the transcript first")
         }
         if job.finished {
             Button("Move to Trash") { r.trashJob(job.id) }
-                .disabled(summarizing || archiving)
+                .disabled(busy)
                 .help("Not worth keeping: the audio, transcript and notes go to the Trash")
         }
         Button { NSWorkspace.shared.activateFileViewerSelecting([job.shownFile]) } label: { Image(systemName: "folder") }
@@ -444,6 +468,7 @@ struct MeetingDetail: View {
     }
 
     @ViewBuilder private var actions: some View {
+        FollowUpsButton(r: r, items: e.followUps)
         if transcribePath != nil, r.claudeReady {
             Button("Ask Claude…") { a.askClaude(e) }
                 .help("Ask a question about this meeting, or let Claude change the transcript and notes (for example a wrong name)")

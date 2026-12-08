@@ -18,7 +18,8 @@ struct HelpView: View {
 
                 step("waveform", "2. After Stop") {
                     para("With a microphone, the app keeps two tracks (the others, and you) in a .tracks folder and mixes them into one WAV file.")
-                    para("Trim silence cuts silent parts at the start and the end.")
+                    para("Trim silence cuts silent parts at the start and the end (Settings > Pipeline).")
+                    para("Then the transcript pipeline runs, if its switch on the New Recording page is on. You pick its steps in Settings > Pipeline: transcript, fix names and terms, name from your calendar, meeting notes, follow-ups, audio to the Trash, and the archive.")
                     para("You can record the next meeting at once. Each recording goes to Recordings in the sidebar and waits its turn. The app works on one at a time, also while you record. If you quit the app, it continues at the next start.")
                 }
 
@@ -29,7 +30,8 @@ struct HelpView: View {
                 }
 
                 step("archivebox", "Archive") {
-                    para("To keep a recording for the long term, select it and click Move to Archive. Give it a name. If your Google Calendar has an event at the time of the recording, Claude puts its title in the name field (Settings > Archive). A prompt for Claude can fix the transcript first, for example \"Write Jon as John\". Claude writes meeting notes if there are none. The audio goes to the Trash. A recording you do not want to keep: click Move to Trash. The audio, transcript and notes go to the Trash.")
+                    para("With \"Move to the archive\" on in Settings > Pipeline, a recording goes to the archive by itself when its steps are done, named after the calendar event, else after the notes. If a step had a problem, it waits in the list.")
+                    para("To keep a recording for the long term, select it and click Move to Archive. Give it a name. If your Google Calendar has an event at the time of the recording, Claude puts its title in the name field (Settings > Pipeline > Name the recording from Google Calendar). A prompt for Claude can fix the transcript first, for example \"Write Jon as John\". Claude writes meeting notes if there are none. The audio goes to the Trash. A recording you do not want to keep: click Move to Trash. The audio, transcript and notes go to the Trash.")
                     para("Archive in the sidebar lists all archived meetings. The search field searches their names, notes and transcripts. Copy Prompt for Claude Code gives Claude Code what it needs to search the archive and answer your questions.")
                     para("To work on one meeting, select it and click Ask Claude. Ask a Question: Claude answers from the transcript and notes, and no file changes. You can copy the answer, or add it to the end of the notes. Change the Text: Claude changes the transcript and the notes, for example \"Write Jon as John.\" The old text of each file is kept as .original.")
                     para("To find a word in the notes or the transcript, press ⌘F. ⌘G finds the next one, ⇧⌘G the one before. Esc closes the find bar.")
@@ -51,9 +53,15 @@ struct HelpView: View {
                     para("If this is on, the app keeps only the transcript. The audio goes to the Trash, and only after the transcript was written. You can put it back from the Trash.")
                 }
 
-                step("doc.text", "7. Summary") {
-                    para("After the transcript, select the recording and click Write Notes, or turn on \"Write meeting notes with Claude\" to get them every time. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
+                step("doc.text", "7. Meeting notes") {
+                    para("After the transcript, select the recording and click Write Notes, or turn on \"Write meeting notes with Claude\" in Settings > Pipeline to get them every time. Claude writes meeting notes: a short summary, decisions, action items with owners, the discussion by topic, and open questions. The notes are in the language of the meeting.")
                     para("They are saved next to the transcript as <name>.summary.md and show next to the transcript when they are done. The transcript text goes to Claude.")
+                }
+
+                step("checklist", "8. Follow-ups") {
+                    para("Turn on \"Find my follow-ups with Claude\" in Settings > Pipeline, or click Find Follow-ups on a recording. Claude lists what you have to do after the meeting: tasks you took or got, things you promised, and things others promised you.")
+                    para("Nothing counts until you confirm it. Open Follow-ups in the sidebar (⌘3). Change the wording and the due day if you like, then click Confirm: it becomes a reminder in Wisp (list \"todo\") and leaves this list. ✕ deletes it. Follow-ups you have not confirmed yet go to the archive with the meeting.")
+                    para("Settings > Archive > Move the Archive into Wisp puts the meetings into Wisp's folder, so Wisp shows them as notes and each reminder links to its meeting notes.")
                 }
 
                 step("gearshape", "On this Mac") {

@@ -3,6 +3,7 @@
 Usage: sr-transcribe <file.wav> [--language English] [--words words.txt] [--claude /path/to/claude]
        sr-transcribe <file.txt> --claude /path/to/claude   (only fix names and terms in a transcript)
        sr-transcribe <file.txt> --summary --claude /path/to/claude   (write meeting notes to <file>.summary.md)
+       sr-transcribe <file.txt> --followups --claude /path/to/claude   (write my follow-ups to <file>.followups.json)
        sr-transcribe <file.txt> --edit "<what to change>" --claude /path/to/claude   (change the transcript as asked)
        sr-transcribe <file.txt> --ask "<question>" --answer out.md --claude /path/to/claude   (answer from the text)
        sr-transcribe --info   (prints the model and where it is stored, as JSON)
@@ -16,6 +17,8 @@ gets them as hot words, so it spells them right. With --claude, Claude adds new 
 The text goes to Claude (Anthropic); see docs/decisions/0005-*.md.
 --summary: Claude writes meeting notes (summary, decisions, action items) from a transcript.
 --summary-prompt: use this text instead of the built-in prompt (--default-summary-prompt prints it).
+--followups: Claude finds the follow-ups for the person who recorded ("Me"): tasks to do and things
+to chase. The app shows them for the user to confirm.
 --edit: Claude changes the transcript as the user asks (exact replacements only). The old text is
 kept as <file>.original.txt. Used before a meeting goes to the archive, and in the archive.
 --also: more files for --edit and --ask, for example the meeting notes. --edit changes them too.
@@ -237,7 +240,7 @@ def meeting_facts(txt: Path, text: str) -> str:
     m = re.search(r"(\d{4}-\d{2}-\d{2})T(\d{2})(\d{2})(\d{2})", txt.stem)
     if m:
         start = dt.datetime.fromisoformat(f"{m[1]}T{m[2]}:{m[3]}:{m[4]}+00:00").astimezone()
-        facts.append(f"Start: {start:%Y-%m-%d %H:%M} (local time)")
+        facts.append(f"Start: {start:%Y-%m-%d %H:%M}, {start:%A} (local time)")
     stamps = re.findall(r"^\[(?:(\d+):)?(\d+):(\d+)\]", text, flags=re.M)
     if stamps:
         h, mi, se = stamps[-1]
@@ -275,6 +278,87 @@ def summarize_file(txt: Path, claude: str, words: list[str], prompt: str | None 
     tmp.write_text(notes + "\n", encoding="utf-8")
     tmp.replace(dest)
     say(f"Summary in {time.perf_counter() - t:.0f} s: {dest}")
+
+
+FOLLOWUP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "followups": {"type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string"},
+                "due": {"type": "string"},
+                "due_date": {"type": "string"},
+                "at": {"type": "string"},
+                "quote": {"type": "string"},
+            },
+            "required": ["text", "due", "due_date", "at", "quote"]}},
+    },
+    "required": ["followups"],
+}
+FOLLOWUP_PROMPT = """You find the follow-ups of one person in a meeting transcript: the person who \
+recorded the meeting. Return JSON only.
+
+About the transcript: it comes from speech recognition, so some words are misheard; the known words \
+show how names and terms are spelled. Lines are "[mm:ss] Label: text". "Me" is the person who \
+recorded. "Speaker N" is another person whose name is not known.
+
+A follow-up is something Me has to do after the meeting:
+- a task Me took, or one someone gave to Me;
+- something Me promised: to send, check, write, decide, ask or tell someone;
+- something another person promised to Me that Me should chase (write it as "Get ... from ...").
+
+For each one:
+- text: one short line that makes sense without the meeting: what, and for or from whom. Start \
+with a verb. Write it in the main language of the meeting. Keep names, numbers and terms exact.
+- due: the due date or time as it was said ("Friday", "end of the month"), else "".
+- due_date: that day as YYYY-MM-DD, worked out from the meeting's start date and weekday ("Friday" \
+is the next Friday after the meeting; "end of the month" is its last day). "" if no due date was \
+said or the day is unclear.
+- at: the time stamp where it was said, as "mm:ss" or "h:mm:ss", else "".
+- quote: the words in the transcript that show it, copied exactly, at most 25 words.
+
+Rules:
+- Use only what the transcript says. Never make up tasks, owners or dates.
+- Not tasks of other people, unless Me has to chase them. Not ideas nobody took on.
+- If there is no "Me" label, take only what is clearly meant for the person who recorded.
+- One follow-up per task; merge repeats. Most meetings have 0 to 5. When in doubt, leave it out."""
+
+
+def followups_file(txt: Path, claude: str, words: list[str]) -> None:
+    """Writes <file>.followups.json: the follow-ups for "Me" found by Claude. Exits non-zero on failure."""
+    say("Finding your follow-ups with Claude...")
+    t = time.perf_counter()
+    text = txt.read_text(encoding="utf-8")
+    dest = txt.with_suffix(".followups.json")
+    found = []
+    if text.strip():
+        known = ", ".join(words) if words else "(none)"
+        cmd = [claude, "-p", "--model", SUMMARY_MODEL, "--tools", "", "--strict-mcp-config", "--setting-sources", "",
+               "--no-session-persistence", "--output-format", "json", "--json-schema", json.dumps(FOLLOWUP_SCHEMA),
+               "--system-prompt", FOLLOWUP_PROMPT,
+               f"{meeting_facts(txt, text)}\nKnown words: {known}\n\nThe transcript follows on stdin."]
+        with tempfile.TemporaryDirectory() as empty:
+            r = subprocess.run(cmd, input=text, capture_output=True, text=True, cwd=empty, timeout=900)
+        try:
+            out = json.loads(r.stdout)
+        except json.JSONDecodeError:
+            sys.exit(f"Problem: Claude could not find the follow-ups. ({(r.stderr or r.stdout).strip()[:300] or r.returncode})")
+        data = out.get("structured_output")
+        if out.get("is_error") or not isinstance(data, dict):
+            sys.exit(f"Problem: Claude could not find the follow-ups. ({str(out.get('result') or out.get('subtype'))[:300]})")
+        for f in data.get("followups", []):
+            item = {k: str(f.get(k, "")).strip() for k in ("text", "due", "due_date", "at", "quote")}
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["due_date"]):
+                item["due_date"] = ""
+            if item["text"]:
+                found.append(item)
+    tmp = dest.with_suffix(".part")
+    tmp.write_text(json.dumps({"followups": found}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(dest)
+    say(f"Follow-ups: {len(found)} in {time.perf_counter() - t:.0f} s")
+    for f in found:
+        say(f"  {f['text']}")
 
 
 def hotword_echo(text: str, words: list[str]) -> bool:
@@ -547,6 +631,8 @@ def main() -> None:
     ap.add_argument("--summary", action="store_true", help="with a .txt file and --claude: write meeting notes")
     ap.add_argument("--summary-prompt", help="instructions for the summary, instead of the built-in ones")
     ap.add_argument("--default-summary-prompt", action="store_true", help="print the built-in summary instructions")
+    ap.add_argument("--followups", action="store_true",
+                    help="with a .txt file and --claude: write my follow-ups to <file>.followups.json")
     ap.add_argument("--edit", help="with a .txt file and --claude: change the transcript as this text asks")
     ap.add_argument("--also", type=Path, action="append", default=[],
                     help="with --edit or --ask: another file of the meeting, such as notes.md (repeatable)")
@@ -572,6 +658,8 @@ def main() -> None:
             return ask_file(a.wav, a.claude, a.ask.strip(), a.answer, a.also)
         if a.edit and a.edit.strip():
             return edit_file(a.wav, a.claude, a.edit.strip(), words, a.also)
+        if a.followups:
+            return followups_file(a.wav, a.claude, words)
         if a.summary:
             return summarize_file(a.wav, a.claude, words, (a.summary_prompt or "").strip() or None)
         return fix_file(out, a.claude, words, a.words)

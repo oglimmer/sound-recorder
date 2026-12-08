@@ -19,6 +19,12 @@ struct Job: Codable, Identifiable, Equatable {
     var trashAudio: Bool
     /// Claude writes meeting notes after the transcript. Optional, so jobs saved by an older version still load.
     var summarize: Bool?
+    /// Claude names the recording after the Google Calendar event at its time. Optional, like summarize.
+    var nameFromCalendar: Bool?
+    /// Claude finds my follow-ups. Optional, like summarize.
+    var findFollowUps: Bool?
+    /// The job moves to the archive by itself at the end. Optional, like summarize.
+    var autoArchive: Bool?
     /// The microphone was on: catap wrote <base>.tracks/others.wav and the mic wrote mic.wav.
     var hasMic: Bool
     /// Seconds the mic track starts after the others track. nil = the mic sent no audio.
@@ -30,13 +36,63 @@ struct Job: Codable, Identifiable, Equatable {
     var transcript: URL?
     var summary: URL?
     var audioTrashed = false
+    /// The meeting name from the calendar. nil = not looked up, or no event.
+    var title: String?
+    /// The follow-ups Claude found, and what I did with them. nil = not looked for yet.
+    var followUps: [FollowUp]?
     /// What went wrong. With state done, a problem that did not stop the job.
     var problem: String?
 
     var tracks: URL { file.deletingPathExtension().appendingPathExtension("tracks") }
     var transcriptFile: URL { file.deletingPathExtension().appendingPathExtension("txt") }
     var summaryFile: URL { file.deletingPathExtension().appendingPathExtension("summary.md") }
+    /// Written by sr-transcribe --followups; the app reads it into `followUps` and deletes it.
+    var followUpsFile: URL { file.deletingPathExtension().appendingPathExtension("followups.json") }
+    /// The calendar name if there is one, else what was recorded.
+    var displayName: String { title ?? name }
     var finished: Bool { state == .done || state == .failed }
+}
+
+/// The settings for what happens after Stop. The New Recording page has only the main switch
+/// ("Run the transcript pipeline"); the steps are in Settings > Pipeline. Defaults are here only.
+enum Pref {
+    static let pipeline = ("pipeline", true)
+    static let trim = ("trimSilence", true)
+    static let transcribe = ("transcribe", true)
+    static let fix = ("fixWithClaude", true)
+    static let calendar = ("nameFromCalendar", true)
+    static let notes = ("autoSummary", false)
+    static let followUps = ("findFollowUps", false)
+    static let trashAudio = ("trashAudio", false)
+    static let archive = ("autoArchive", false)
+
+    static func get(_ p: (String, Bool), _ d: UserDefaults = .standard) -> Bool {
+        d.object(forKey: p.0) as? Bool ?? p.1
+    }
+}
+
+/// The steps a new job gets at Stop. `claude`: Claude Code is ready; without it, Claude steps are off.
+/// Trim is audio work and runs also when the pipeline is off.
+struct PipelineSteps: Equatable {
+    var trim, transcribe, fix, calendar, notes, followUps, trashAudio, archive: Bool
+
+    static func current(claude: Bool, transcriber: Bool, _ d: UserDefaults = .standard) -> PipelineSteps {
+        let on = Pref.get(Pref.pipeline, d)
+        let txt = on && transcriber && Pref.get(Pref.transcribe, d)
+        let ai = txt && claude
+        return PipelineSteps(trim: Pref.get(Pref.trim, d), transcribe: txt,
+                             fix: ai && Pref.get(Pref.fix, d), calendar: ai && Pref.get(Pref.calendar, d),
+                             notes: ai && Pref.get(Pref.notes, d), followUps: ai && Pref.get(Pref.followUps, d),
+                             trashAudio: txt && Pref.get(Pref.trashAudio, d), archive: txt && Pref.get(Pref.archive, d))
+    }
+
+    /// The steps that are on, in order, for the New Recording page.
+    var names: [String] {
+        guard transcribe else { return [] }
+        return [("Transcript", true), ("names and terms", fix), ("name from calendar", calendar),
+                ("meeting notes", notes), ("follow-ups", followUps), ("audio to Trash", trashAudio),
+                ("archive", archive)].filter(\.1).map(\.0)
+    }
 }
 
 /// The job list after a restart: a job that was running waits again, and only the

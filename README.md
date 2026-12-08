@@ -67,6 +67,43 @@ The app then keeps two tracks in `<name>.tracks/` (`others.wav` from catap, `mic
 microphone) and mixes them into `<name>.wav` after Stop. The microphone starts when catap reports
 "Recording...", so both tracks line up to within a few milliseconds.
 
+### The transcript pipeline
+
+The **New Recording** page has one switch: **Run the transcript pipeline**. When it is on, these
+steps run after Stop, in this order. You pick them in **Settings > Pipeline**:
+
+1. **Write a transcript** (the other steps need it)
+2. **Fix names and terms with Claude**
+3. **Name the recording from Google Calendar**
+4. **Write meeting notes with Claude**
+5. **Find my follow-ups with Claude**
+6. **Move the audio to the Trash after the transcript**
+7. **Move to the archive**: the recording goes to the archive by itself, named after the calendar
+   event (else the notes title). Not if a step had a problem; then it waits in the list.
+
+**Trim silence** is in Settings > Pipeline too. It is audio work, so it also runs when the
+pipeline is off. The Claude steps are off while Claude Code is not installed or not logged in.
+
+### Follow-ups
+
+With **Find my follow-ups with Claude** on (or the **Find Follow-ups** button on a recording),
+Claude lists what *you* ("Me") have to do after the meeting: tasks you took or were given, things
+you promised, and things others promised you that you should chase. Claude also turns "Friday"
+into a date. Nothing counts until you confirm it: the **Follow-ups** page in the sidebar (⌘3)
+shows them per meeting. Change the wording and the due day in place, then **Confirm**: the
+follow-up becomes a reminder in [Wisp](https://github.com/oglimmer/wisp) (list `todo`, linked to
+the meeting notes when the archive is in Wisp's vault) and leaves Sound Recorder. ✕ deletes it.
+Follow-ups not confirmed yet move to the archive with the meeting, as `followups.json`.
+
+### Wisp
+
+Sound Recorder hands reminders to Wisp by writing a file into `<vault>/.wisp-inbox/`; Wisp merges
+it into its reminders when it runs, or at its next start. It finds the vault in Wisp's
+`config.json`. **Settings > Archive > Move the Archive into Wisp** moves all meetings to
+`<vault>/Meetings` and archives there from now on, so Wisp shows them as notes. If the vault is a
+git repository, the transcripts get committed with it unless `Meetings/` is in its `.gitignore`.
+Why: `docs/decisions/0012-*.md`.
+
 ### Back-to-back meetings: the queue
 
 After Stop, you can record again at once. Mixing, trimming and the transcript go to a queue
@@ -80,16 +117,17 @@ with `[<name>]`. If you quit the app, the queue continues at the next start.
 The archive keeps meetings for the long term. In the Recordings list, click the archive box on a
 meeting with a transcript. Give the meeting a name. The app asks Claude for the Google Calendar
 event at the time of the recording and puts its title in the name field, so the folder and
-`meeting.json` get the real meeting name. This needs the Google Calendar connector in claude.ai;
-turn it off in Settings > Archive. You can also write a prompt for Claude, for
+`meeting.json` get the real meeting name (if the pipeline found it already, the name is there).
+This needs the Google Calendar connector in claude.ai; turn it off in Settings > Pipeline
+(**Name the recording from Google Calendar**). You can also write a prompt for Claude, for
 example "Write Jon as John" or "Speaker 1 is Anna". Claude then changes the transcript before the
 move (exact replacements only; the old text stays as `transcript.original.txt`). If the meeting
 has no notes yet, Claude writes them. Then the app copies the text to the archive and moves the
 recording files (audio too) to the Trash. If a step fails, nothing moves.
 
 The archive is a plain folder, `~/Documents/Meeting Archive` (change it in Settings), with one
-folder per meeting: `2026-12-02 1400 Weekly Sync/` with `transcript.txt`, `notes.md` and
-`meeting.json`. **Window > Meeting Archive** (⇧⌘A) lists and searches all meetings.
+folder per meeting: `2026-12-02 1400 Weekly Sync/` with `transcript.txt`, `notes.md`,
+`meeting.json` and, if there are follow-ups, `followups.json`. **Window > Meeting Archive** (⇧⌘A) lists and searches all meetings.
 
 To work with the archive in Claude Code: click **Copy Prompt for Claude Code**, paste it into
 Claude Code, and add your question. Or run `claude` in the archive folder: the app writes a
@@ -97,7 +135,7 @@ Claude Code, and add your question. Or run `claude` in the archive folder: the a
 
 ### Transcription (optional)
 
-With **Write a transcript** on, the app writes a text transcript next to the recording
+With **Write a transcript** on (Settings > Pipeline), the app writes a text transcript next to the recording
 (`<name>.txt`) after you click Stop. The transcript button in its row opens it. It runs on this Mac with
 Qwen3-ASR 1.7B (Apple Silicon only, about 6 GB memory, about 1/25 of the recording length).
 The model detects the language. The first time, it downloads the model (about 2.5 GB); after that it

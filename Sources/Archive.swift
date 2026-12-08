@@ -37,9 +37,12 @@ struct ArchiveEntry: Identifiable, Equatable {
     var meta: ArchiveMeta
     var notes: String
     var transcript: String
+    /// From followups.json. Empty if Claude found none, or did not look.
+    var followUps: [FollowUp] = []
     var id: String { folder.path }
     var notesFile: URL { folder.appendingPathComponent("notes.md") }
     var transcriptFile: URL { folder.appendingPathComponent("transcript.txt") }
+    var followUpsFile: URL { folder.appendingPathComponent(followUpsFileName) }
 }
 
 /// The default archive folder. The user can pick another in Settings ("archiveDir").
@@ -109,7 +112,8 @@ func freeFolder(in dir: URL, _ name: String) -> URL {
 
 /// Makes the meeting folder and copies the files in. Does not touch the source files.
 /// Writes into a hidden folder first, so a half-done copy never shows up in the archive.
-func writeArchiveFolder(in dir: URL, meta: ArchiveMeta, transcript: URL, original: URL?, notes: URL?) throws -> URL {
+func writeArchiveFolder(in dir: URL, meta: ArchiveMeta, transcript: URL, original: URL?, notes: URL?,
+                        followUps: [FollowUp]? = nil) throws -> URL {
     let fm = FileManager.default
     try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     let tmp = dir.appendingPathComponent(".incoming-\(UUID().uuidString)")
@@ -118,6 +122,7 @@ func writeArchiveFolder(in dir: URL, meta: ArchiveMeta, transcript: URL, origina
         try fm.copyItem(at: transcript, to: tmp.appendingPathComponent("transcript.txt"))
         if let original { try fm.copyItem(at: original, to: tmp.appendingPathComponent("transcript.original.txt")) }
         if let notes { try fm.copyItem(at: notes, to: tmp.appendingPathComponent("notes.md")) }
+        if let followUps, !followUps.isEmpty { try writeFollowUps(followUps, to: tmp.appendingPathComponent(followUpsFileName)) }
         try ArchiveMeta.encoder.encode(meta).write(to: tmp.appendingPathComponent("meeting.json"))
         let dest = freeFolder(in: dir, archiveFolderName(name: meta.name, start: meta.start))
         try fm.moveItem(at: tmp, to: dest)
@@ -127,6 +132,34 @@ func writeArchiveFolder(in dir: URL, meta: ArchiveMeta, transcript: URL, origina
         try? fm.removeItem(at: tmp)
         throw error
     }
+}
+
+/// Moves every meeting folder from `old` to `new` (for example into Wisp's vault), and writes the
+/// CLAUDE.md guide for the new place. A name that is taken in `new` gets " 2". Other files in `old`
+/// stay; `old` is deleted if nothing is left. Returns how many meetings moved. Stops at the first
+/// failure: what moved so far is in `new`, the rest still in `old`.
+@discardableResult
+func moveArchive(from old: URL, to new: URL) throws -> Int {
+    let fm = FileManager.default
+    try fm.createDirectory(at: new, withIntermediateDirectories: true)
+    guard old.standardizedFileURL != new.standardizedFileURL,
+          let items = try? fm.contentsOfDirectory(at: old, includingPropertiesForKeys: [.isDirectoryKey],
+                                                  options: [.skipsHiddenFiles]) else {
+        writeArchiveGuideIfMissing(new)
+        return 0
+    }
+    var moved = 0
+    for item in items where (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+        try fm.moveItem(at: item, to: freeFolder(in: new, item.lastPathComponent))
+        moved += 1
+    }
+    // The guide names the folder, so the old one is wrong now.
+    try? fm.removeItem(at: old.appendingPathComponent("CLAUDE.md"))
+    writeArchiveGuideIfMissing(new)
+    if let left = try? fm.contentsOfDirectory(atPath: old.path), left.allSatisfy({ $0 == ".DS_Store" }) {
+        try? fm.removeItem(at: old)
+    }
+    return moved
 }
 
 /// Reads all meetings, newest first. A folder without meeting.json still shows, named after the folder.
@@ -144,7 +177,8 @@ func loadArchive(_ dir: URL) -> [ArchiveEntry] {
         let made = (try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? Date()
         return ArchiveEntry(folder: folder, meta: meta ?? ArchiveMeta(
             name: folder.lastPathComponent, start: made, minutes: transcriptMinutes(transcript), source: "",
-            speakers: transcriptSpeakers(transcript), archived: made), notes: notes, transcript: transcript)
+            speakers: transcriptSpeakers(transcript), archived: made), notes: notes, transcript: transcript,
+            followUps: readFollowUps(folder.appendingPathComponent(followUpsFileName)))
     }
     .sorted { $0.meta.start > $1.meta.start }
 }
@@ -188,6 +222,9 @@ func archiveGuide(_ dir: URL) -> String {
       "Me" is me, the person who recorded. "Speaker N" is another person whose name was not known.
       It comes from speech recognition, so some words are misheard. Meetings can be in German or English.
     - `transcript.original.txt` (only sometimes): the transcript before a prompt changed it.
+    - `followups.json` (only sometimes): follow-ups for me that Claude proposed and I have not
+      confirmed or dismissed yet (`text`, `due`, `dueDate`, `at`, `quote`). Not real tasks yet: the
+      ones I confirm leave this file and become reminders in my notes app (Wisp, list "todo").
 
     ## How to work with it
 
@@ -195,6 +232,7 @@ func archiveGuide(_ dir: URL) -> String {
     - Find a topic: search `notes.md` first, then `transcript.txt` for the exact words, for example
       `rg -i "<term>" --glob notes.md "\(dir.path)"`. Try other spellings and both languages.
     - Open action items: `rg "^- \\[ \\]" --glob notes.md "\(dir.path)"`.
+    - Follow-ups still waiting for me to confirm: `followups.json`.
     - In answers, name the meeting folder and the [mm:ss] time, so I can check the source.
     - Use only what the files say. If the archive has no answer, say so.
     - Do not change, move or delete files here unless I ask. If you change a meeting, keep the

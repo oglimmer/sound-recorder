@@ -183,6 +183,70 @@ assert(!String(decoding: try! JSONEncoder().encode(before[0]), as: UTF8.self).co
 assert(decoded[0].summarize == nil)
 assert(before[0].transcriptFile.path == "/tmp/old.txt" && before[0].tracks.path == "/tmp/old.tracks")
 assert(before[0].summaryFile.lastPathComponent == "old.summary.md")
+// Jobs saved before the new steps load without them.
+assert(decoded[0].findFollowUps == nil && decoded[0].autoArchive == nil && decoded[0].followUps == nil && decoded[0].title == nil)
+assert(before[0].displayName == "old")
+assert(before[0].followUpsFile.lastPathComponent == "old.followups.json")
+
+// The pipeline settings: one main switch, steps in Settings.
+let prefs = UserDefaults(suiteName: "sr-check-\(UUID().uuidString)")!
+let def = PipelineSteps.current(claude: true, transcriber: true, prefs)
+assert(def == PipelineSteps(trim: true, transcribe: true, fix: true, calendar: true, notes: false, followUps: false,
+                            trashAudio: false, archive: false), "\(def)")
+assert(def.names == ["Transcript", "names and terms", "name from calendar"], "\(def.names)")
+prefs.set(true, forKey: Pref.followUps.0)
+prefs.set(true, forKey: Pref.archive.0)
+assert(PipelineSteps.current(claude: true, transcriber: true, prefs).names.suffix(2) == ["follow-ups", "archive"])
+let noClaude = PipelineSteps.current(claude: false, transcriber: true, prefs)
+assert(noClaude.transcribe && !noClaude.fix && !noClaude.calendar && !noClaude.followUps && noClaude.archive, "\(noClaude)")
+prefs.set(false, forKey: Pref.pipeline.0)
+let off = PipelineSteps.current(claude: true, transcriber: true, prefs)
+assert(off.trim && !off.transcribe && !off.followUps && !off.archive && off.names.isEmpty, "trim is audio work, the rest is off: \(off)")
+assert(!PipelineSteps.current(claude: true, transcriber: false).transcribe)
+
+// Follow-ups from sr-transcribe --followups.
+let fu = parseFollowUps(#"{"followups":[{"text":" Send Anna the Q3 numbers ","due":"Friday","due_date":"2026-12-11","at":"12:34","quote":"I'll send them"},{"text":"","due":"","at":"","quote":""},{"text":"Get the contract from Marco","due":"","due_date":"2026-02-30","at":"","quote":""}]}"#)!
+assert(fu.count == 2 && fu[0].text == "Send Anna the Q3 numbers" && fu[0].due == "Friday" && fu[0].dueDate == "2026-12-11", "\(fu)")
+assert(fu[1].due == nil && fu[1].dueDate == nil && fu[1].at == nil && fu[1].quote == nil, "not a real day: \(fu[1])")
+assert(parseFollowUps("not json") == nil)
+// Older helper output, without due_date, still reads.
+assert(parseFollowUps(#"{"followups":[{"text":"x","due":"","at":"","quote":""}]}"#)?.first?.dueDate == nil)
+var withState = fu
+withState[1].text = "Get the signed contract from Marco"
+
+// Days, the way Wisp stores them.
+assert(dayDate("2026-12-11").map(dayString) == "2026-12-11")
+assert(dayDate("2026-02-30") == nil && dayDate("Friday") == nil)
+let friday = dayDate("2026-12-11")!
+assert(dayString(nextWorkday(after: friday)) == "2026-12-14", "Friday -> Monday")
+assert(dayString(nextWorkday(after: dayDate("2026-12-08")!)) == "2026-12-09")
+
+// Hand-over to Wisp.
+let wispTmp = FileManager.default.temporaryDirectory.appendingPathComponent("sr-wisp-check-\(UUID().uuidString)")
+let vault = wispTmp.appendingPathComponent("vault")
+try! FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
+let cfg = wispTmp.appendingPathComponent("config.json")
+try! #"{"baseFolder":"\#(vault.path)","window":{"width":800,"height":600}}"#.write(to: cfg, atomically: true, encoding: .utf8)
+assert(wispVault(cfg)?.path == vault.path)
+assert(wispVault(wispTmp.appendingPathComponent("missing.json")) == nil)
+let notesInVault = wispArchiveDir(vault).appendingPathComponent("2026-12-08 1000 Weekly/notes.md")
+try! FileManager.default.createDirectory(at: notesInVault.deletingLastPathComponent(), withIntermediateDirectories: true)
+try! "# Weekly".write(to: notesInVault, atomically: true, encoding: .utf8)
+let rem = wispReminder(fu[0], due: "2026-12-11", meeting: "Weekly", start: friday, notes: notesInVault, vault: vault)
+assert(rem.title == "Send Anna the Q3 numbers" && rem.due == "2026-12-11" && rem.list == "todo", "\(rem)")
+assert(rem.file == "Meetings/2026-12-08 1000 Weekly/notes.md", rem.file)
+assert(rem.id == "sr-" + fu[0].id.uuidString.lowercased())
+assert(rem.note.contains("Weekly") && rem.note.contains("12:34") && rem.note.contains("I'll send them"), rem.note)
+assert(wispReminder(fu[0], due: "2026-12-11", meeting: "W", start: friday, notes: URL(fileURLWithPath: "/elsewhere/notes.md"), vault: vault).file == "")
+try! dropInWispInbox([rem], vault: vault)
+let inbox = try! FileManager.default.contentsOfDirectory(atPath: wispInbox(vault).path)
+assert(inbox.count == 1 && inbox[0].hasSuffix(".json") && !inbox[0].hasPrefix("."), "\(inbox)")
+struct DropCheck: Decodable { var reminders: [WispReminder] }
+let dropped = try! JSONDecoder().decode(DropCheck.self, from: Data(contentsOf: wispInbox(vault).appendingPathComponent(inbox[0])))
+assert(dropped.reminders == [rem])
+var jobWithFollowUps = before[0]
+jobWithFollowUps.followUps = withState
+assert(try! JSONDecoder().decode([Job].self, from: JSONEncoder().encode([jobWithFollowUps]))[0].followUps == withState)
 print("Queue checks OK")
 
 // The archive (Archive.swift).
@@ -211,6 +275,29 @@ assert(FileManager.default.fileExists(atPath: arch.appendingPathComponent("CLAUD
 assert(FileManager.default.fileExists(atPath: src.path), "the source must stay")
 let loaded = loadArchive(arch)
 assert(loaded.count == 2 && loaded[0].meta == meta && loaded[0].transcript == sample, "\(loaded)")
+assert(loaded.allSatisfy(\.followUps.isEmpty))
+// Follow-ups go into the meeting folder, and my changes there load again.
+let f3 = try! writeArchiveFolder(in: arch, meta: meta, transcript: src, original: nil, notes: nil, followUps: withState)
+assert(readFollowUps(f3.appendingPathComponent(followUpsFileName)) == withState)
+var later = withState
+later.removeFirst()
+later[0].text = "Get the contract from Marco by Monday"
+try! writeFollowUps(later, to: f3.appendingPathComponent(followUpsFileName))
+assert(loadArchive(arch).first { $0.folder.lastPathComponent == f3.lastPathComponent }?.followUps == later)
+// The last one confirmed or dismissed: the file goes.
+try! writeFollowUps([], to: f3.appendingPathComponent(followUpsFileName))
+assert(!FileManager.default.fileExists(atPath: f3.appendingPathComponent(followUpsFileName).path))
+assert(readFollowUps(arch.appendingPathComponent("missing.json")).isEmpty)
+
+// Moving the archive (into Wisp's vault).
+let newArch = wispTmp.appendingPathComponent("vault/Meetings")
+try! FileManager.default.createDirectory(at: newArch.appendingPathComponent(f1.lastPathComponent), withIntermediateDirectories: true)
+assert(try! moveArchive(from: arch, to: newArch) == 3)
+assert(!FileManager.default.fileExists(atPath: arch.path), "the old folder is empty, so it goes")
+let movedNames = Set(loadArchive(newArch).map(\.folder.lastPathComponent))
+assert(movedNames.isSuperset(of: [f1.lastPathComponent + " 2", f2.lastPathComponent, f3.lastPathComponent]), "\(movedNames)")
+assert(try! String(contentsOf: newArch.appendingPathComponent("CLAUDE.md"), encoding: .utf8).contains(newArch.path))
+assert(try! moveArchive(from: newArch, to: newArch) == 0)
 assert(archiveMatches(loaded[0], "weekly HELLO"))
 assert(!archiveMatches(loaded[0], "weekly nothere"))
 assert(archiveSnippet(loaded[0], "hello") == "[00:40] Speaker 1: hello")
