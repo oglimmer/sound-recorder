@@ -23,7 +23,10 @@ The skill gets copies of the meeting files in an empty folder, and must give the
 (the JSON steps keep their --json-schema).
 --allow TOOL: a tool the skill may use (repeatable). Without any, it can only read the meeting files.
 --followups: Claude finds the follow-ups for the person who recorded ("Me"): tasks to do and things
-to chase. The app shows them for the user to confirm.
+to chase (kind "action"), points for the next 1:1 with someone ("oneonone") and notes about
+someone ("note"). The app shows them for the user to confirm.
+--people: with --followups, a person the user has 1:1s with (the notes in Wisp's People/ folder), so
+Claude spells them the same way.
 --edit: Claude changes the transcript as the user asks (exact replacements only). The old text is
 kept as <file>.original.txt. Used before a meeting goes to the archive, and in the archive.
 --also: more files for --edit and --ask, for example the meeting notes. --edit changes them too.
@@ -284,13 +287,15 @@ FOLLOWUP_SCHEMA = {
         "followups": {"type": "array", "items": {
             "type": "object",
             "properties": {
+                "kind": {"type": "string", "enum": ["action", "oneonone", "note"]},
+                "person": {"type": "string"},
                 "text": {"type": "string"},
                 "due": {"type": "string"},
                 "due_date": {"type": "string"},
                 "at": {"type": "string"},
                 "quote": {"type": "string"},
             },
-            "required": ["text", "due", "due_date", "at", "quote"]}},
+            "required": ["kind", "person", "text", "due", "due_date", "at", "quote"]}},
     },
     "required": ["followups"],
 }
@@ -301,30 +306,48 @@ About the transcript: it comes from speech recognition, so some words are mishea
 show how names and terms are spelled. Lines are "[mm:ss] Label: text". "Me" is the person who \
 recorded. "Speaker N" is another person whose name is not known.
 
-A follow-up is something Me has to do after the meeting:
+There are three kinds of follow-ups (kind):
+
+"action": something Me has to do after the meeting:
 - a task Me took, or one someone gave to Me;
 - something Me promised: to send, check, write, decide, ask or tell someone;
 - something another person promised to Me that Me should chase (write it as "Get ... from ...").
 
+"oneonone": a point Me should bring up in the next 1:1 (one-on-one meeting) with one person: \
+feedback to give, praise, a concern, a career or growth topic, something to ask them about or to \
+follow up on with them. Only when the talk gives a clear reason to raise it with that person.
+
+"note": a note about one person for Me's 1:1 notes on them: what they said about their work, \
+their mood, their plans, their situation; how they like to work, what they care about, what they \
+are good at. Not general facts of the meeting; those are in the meeting notes. Most useful in a 1:1 meeting with that person. Short and \
+factual; leave out what is already an action or a 1:1 point.
+
 For each one:
-- text: one short line that makes sense without the meeting: what, and for or from whom. Start \
-with a verb. Write it in the main language of the meeting. Keep names, numbers and terms exact.
-- due: the due date or time as it was said ("Friday", "end of the month"), else "".
+- kind: "action", "oneonone" or "note".
+- person: for "oneonone" and "note", the person it is about, by name. Use the spelling from the \
+list of 1:1 people when it is one of them. "" if the name is not known (only a "Speaker N" label). \
+For "action", the person it is for or from, else "".
+- text: one short line that makes sense without the meeting. An action starts with a verb: what, \
+and for or from whom. Write it in the main language of the meeting. Keep names, numbers and terms exact.
+- due: for an action, the due date or time as it was said ("Friday", "end of the month"), else "".
 - due_date: that day as YYYY-MM-DD, worked out from the meeting's start date and weekday ("Friday" \
 is the next Friday after the meeting; "end of the month" is its last day). "" if no due date was \
-said or the day is unclear.
+said or the day is unclear, and for the other kinds.
 - at: the time stamp where it was said, as "mm:ss" or "h:mm:ss", else "".
 - quote: the words in the transcript that show it, copied exactly, at most 25 words.
 
 Rules:
-- Use only what the transcript says. Never make up tasks, owners or dates.
+- Use only what the transcript says. Never make up tasks, people, opinions or dates.
 - Not tasks of other people, unless Me has to chase them. Not ideas nobody took on.
 - If there is no "Me" label, take only what is clearly meant for the person who recorded.
-- One follow-up per task; merge repeats. Most meetings have 0 to 5. When in doubt, leave it out."""
+- Never a 1:1 point or note about Me.
+- One item per point; merge repeats. Most meetings have 0 to 5 actions and 0 to 3 of each other \
+kind. When in doubt, leave it out."""
 
 
-def followups_file(txt: Path, claude: str, words: list[str]) -> None:
-    """Writes <file>.followups.json: the follow-ups for "Me" found by Claude. Exits non-zero on failure."""
+def followups_file(txt: Path, claude: str, words: list[str], people: list[str] | None = None) -> None:
+    """Writes <file>.followups.json: the follow-ups for "Me" found by Claude (actions, and notes and
+    points for the 1:1s with `people` and others). Exits non-zero on failure."""
     say("Finding your follow-ups with Claude...")
     t = time.perf_counter()
     text = txt.read_text(encoding="utf-8")
@@ -332,7 +355,9 @@ def followups_file(txt: Path, claude: str, words: list[str]) -> None:
     found = []
     if text.strip():
         known = ", ".join(words) if words else "(none)"
-        r = call_claude(claude, "followups", SUMMARY_MODEL, f"{meeting_facts(txt, text)}\nKnown words: {known}", text,
+        one_on_ones = ", ".join(people) if people else "(none)"
+        r = call_claude(claude, "followups", SUMMARY_MODEL,
+                        f"{meeting_facts(txt, text)}\nKnown words: {known}\nPeople Me has 1:1s with: {one_on_ones}", text,
                         "The transcript follows on stdin.", {txt.name: text}, FOLLOWUP_SCHEMA)
         try:
             out = json.loads(r.stdout)
@@ -342,8 +367,14 @@ def followups_file(txt: Path, claude: str, words: list[str]) -> None:
         if out.get("is_error") or not isinstance(data, dict):
             sys.exit(f"Problem: Claude could not find the follow-ups. ({str(out.get('result') or out.get('subtype'))[:300]})")
         for f in data.get("followups", []):
-            item = {k: str(f.get(k, "")).strip() for k in ("text", "due", "due_date", "at", "quote")}
-            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["due_date"]):
+            item = {k: str(f.get(k, "")).strip() for k in ("kind", "person", "text", "due", "due_date", "at", "quote")}
+            if item["kind"] == "takeaway":
+                item["kind"] = "note"
+            if item["kind"] not in ("action", "oneonone", "note"):
+                item["kind"] = "action"
+            if re.fullmatch(r"(Me|Speaker \d+|Others)", item["person"]):
+                item["person"] = ""
+            if item["kind"] != "action" or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", item["due_date"]):
                 item["due_date"] = ""
             if item["text"]:
                 found.append(item)
@@ -352,7 +383,8 @@ def followups_file(txt: Path, claude: str, words: list[str]) -> None:
     tmp.replace(dest)
     say(f"Follow-ups: {len(found)} in {time.perf_counter() - t:.0f} s")
     for f in found:
-        say(f"  {f['text']}")
+        about = f" ({f['person']})" if f["person"] else ""
+        say(f"  {f['kind']}{about}: {f['text']}")
 
 
 def hotword_echo(text: str, words: list[str]) -> bool:
@@ -598,8 +630,9 @@ SKILL_ANSWER = {
     "fix": "Answer in the JSON form: fixes = exact replacements in the transcript (old copied exactly, new); "
            'words = new terms for the word list; speakers = names for labels like "Speaker 2".',
     "summary": "Reply with the meeting notes only, in Markdown.",
-    "followups": 'Answer in the JSON form: followups = the follow-ups of "Me", each with text, due, due_date '
-                 '(YYYY-MM-DD or ""), at (mm:ss) and quote (words copied exactly from the transcript).',
+    "followups": 'Answer in the JSON form: followups = the follow-ups of "Me", each with kind (action, oneonone '
+                 'for a point for the next 1:1 with someone, or note about someone), person (name or ""), '
+                 'text, due, due_date (YYYY-MM-DD or ""), at (mm:ss) and quote (words copied exactly from the transcript).',
     "edit": "Answer in the JSON form: changes = exact replacements (old copied exactly from a file, new); "
             "note = why, if nothing changes.",
     "ask": "Reply with the answer only, in Markdown.",
@@ -675,6 +708,8 @@ def main() -> None:
     ap.add_argument("--default-prompts", action="store_true", help="print the built-in system prompts as JSON")
     ap.add_argument("--followups", action="store_true",
                     help="with a .txt file and --claude: write my follow-ups to <file>.followups.json")
+    ap.add_argument("--people", action="append", default=[], metavar="NAME",
+                    help="with --followups: a person the user has 1:1s with (repeatable)")
     ap.add_argument("--edit", help="with a .txt file and --claude: change the transcript as this text asks")
     ap.add_argument("--also", type=Path, action="append", default=[],
                     help="with --edit or --ask: another file of the meeting, such as notes.md (repeatable)")
@@ -714,7 +749,7 @@ def main() -> None:
         if a.edit and a.edit.strip():
             return edit_file(a.wav, a.claude, a.edit.strip(), words, a.also)
         if a.followups:
-            return followups_file(a.wav, a.claude, words)
+            return followups_file(a.wav, a.claude, words, [p.strip() for p in a.people if p.strip()])
         if a.summary:
             return summarize_file(a.wav, a.claude, words)
         return fix_file(out, a.claude, words, a.words)

@@ -784,7 +784,9 @@ final class Recorder: ObservableObject {
     nonisolated func findFollowUps(_ txt: URL, claude: String, transcribePath: String, tag: String) -> ([FollowUp]?, String?) {
         let dest = txt.deletingPathExtension().appendingPathExtension("followups.json")
         defer { try? FileManager.default.removeItem(at: dest) }
-        let (output, failed) = runHelper(transcribePath, [txt.path, "--followups", "--claude", claude, "--words", wordsFile.path], tag: tag)
+        let people = wispVault().map(wispPeople) ?? []
+        let (output, failed) = runHelper(transcribePath, [txt.path, "--followups", "--claude", claude, "--words", wordsFile.path]
+                                         + people.flatMap { ["--people", $0] }, tag: tag)
         if failed == nil, let list = (try? String(contentsOf: dest, encoding: .utf8)).flatMap(parseFollowUps) {
             return (list, nil)
         }
@@ -1121,7 +1123,7 @@ struct PipelineSettings: View {
                     }
                     Toggle(isOn: claudeStep($followUps)) {
                         Text("Find my follow-ups with Claude")
-                        Text("Lists what you must do after the meeting. You confirm each one on the Follow-ups page. Sends the transcript to Claude.")
+                        Text("Lists what you must do after the meeting, and notes and points for your next 1:1 with each person. You confirm each one on the Follow-ups page. Sends the transcript to Claude.")
                     }
                 }
                 .disabled(!claudeOn)
@@ -1211,7 +1213,7 @@ let promptSettings: [(name: String, title: String, footer: String)] = [
     ("fix", "Fix names and terms", "Fixes misheard names and terms. Gets the transcript and the word list. Answers with exact replacements, new words and speaker names."),
     ("calendar", "Name from Google Calendar", "Finds the event at the time of the recording in your Google Calendar. In the prompt, {from} and {to} become the recording times. Keep the JSON answer, or this step fails."),
     ("summary", "Meeting notes", "Writes the meeting notes. Gets the transcript, the time, the speakers and the word list. Answers with the notes in Markdown."),
-    ("followups", "Follow-ups", "Finds what you must do after the meeting. Gets the transcript and the word list. Answers with the list for the Follow-ups page."),
+    ("followups", "Follow-ups", "Finds what you must do after the meeting, and notes and 1:1 points per person. Gets the transcript, the word list and the people in Wisp's People folder. Answers with the list for the Follow-ups page."),
     ("edit", "Change the transcript", "Changes the text as you ask, in Move to Archive and in Ask Claude > Change. Gets your request, the transcript and the notes. Answers with exact replacements."),
     ("ask", "Ask Claude about a meeting", "Answers your question in Ask Claude. Gets the question, the transcript and the notes. Answers in Markdown."),
 ]

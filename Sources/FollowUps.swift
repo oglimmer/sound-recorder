@@ -1,15 +1,46 @@
 import Foundation
 
-// Follow-ups: what I (the person who recorded, "Me") have to do after a meeting. Claude proposes
-// them (sr-transcribe --followups). On the Follow-ups page I confirm each one, as Claude wrote it or
-// in my own words, and with a due day; a confirmed one leaves this app and becomes a reminder in
-// Wisp, my notes app. A dismissed one is deleted. See docs/decisions/0011-*.md and 0012-*.md.
+// Follow-ups: what I (the person who recorded, "Me") take out of a meeting. Claude proposes them
+// (sr-transcribe --followups), of three kinds: an action (a to-do), a point for my next 1:1 with
+// someone, and a note about someone. On the Follow-ups page I confirm each one, as Claude wrote
+// it or in my own words. A confirmed action becomes a reminder in Wisp, my notes app; the others
+// go to that person's note in Wisp's People/ folder. A dismissed one is deleted.
+// See docs/decisions/0011-*.md, 0012-*.md and 0013-*.md.
+
+/// What a follow-up is, and so where it goes when I confirm it.
+enum FollowUpKind: String, Codable, CaseIterable {
+    /// A to-do for me: a Wisp reminder.
+    case action
+    /// A point for my next 1:1 with `person`: their note, "Next 1:1".
+    case oneonone
+    /// A note about `person`: their note, "Notes", under the meeting's date.
+    case note
+
+    /// "takeaway" (a kind before 2026-12-10) is a note; anything else unknown is an action, so a
+    /// saved list always decodes.
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = FollowUpKind(rawValue: raw) ?? (raw == "takeaway" ? .note : .action)
+    }
+
+    var label: String {
+        switch self {
+        case .action: "To-do"
+        case .oneonone: "Next 1:1"
+        case .note: "1:1 Note"
+        }
+    }
+}
 
 /// One proposed follow-up, in a job (UserDefaults) or in followups.json in a meeting folder.
 struct FollowUp: Codable, Identifiable, Equatable {
     var id = UUID()
     /// What to do, one line. I can change the wording.
     var text: String
+    /// nil = an action (follow-ups from before there were kinds).
+    var kind: FollowUpKind?
+    /// Who a 1:1 point or note is about (for an action: for or from whom). nil = not known.
+    var person: String?
     /// The due date as it was said ("Friday"). nil = none said.
     var due: String?
     /// The due day, "YYYY-MM-DD": Claude's reading of `due`, or the day I picked. nil = not set.
@@ -18,16 +49,21 @@ struct FollowUp: Codable, Identifiable, Equatable {
     var at: String?
     /// The words in the transcript that show it.
     var quote: String?
+
+    var type: FollowUpKind { kind ?? .action }
 }
 
 /// The file name in a meeting folder.
 let followUpsFileName = "followups.json"
 
 /// Reads `<name>.followups.json` from sr-transcribe:
-/// {"followups":[{"text","due","due_date","at","quote"}]}. Empty strings become nil.
+/// {"followups":[{"kind","person","text","due","due_date","at","quote"}]}. Empty strings become nil.
 /// nil = not the expected JSON.
 func parseFollowUps(_ json: String) -> [FollowUp]? {
-    struct Item: Decodable { var text: String?; var due: String?; var due_date: String?; var at: String?; var quote: String? }
+    struct Item: Decodable {
+        var kind: String?; var person: String?
+        var text: String?; var due: String?; var due_date: String?; var at: String?; var quote: String?
+    }
     struct File: Decodable { var followups: [Item] }
     guard let file = try? JSONDecoder().decode(File.self, from: Data(json.utf8)) else { return nil }
     let clean = { (s: String?) -> String? in
@@ -36,7 +72,8 @@ func parseFollowUps(_ json: String) -> [FollowUp]? {
     }
     return file.followups.compactMap { i in
         clean(i.text).map {
-            FollowUp(text: $0, due: clean(i.due), dueDate: clean(i.due_date).flatMap { dayDate($0) == nil ? nil : $0 },
+            FollowUp(text: $0, kind: clean(i.kind).map { $0 == "takeaway" ? .note : FollowUpKind(rawValue: $0) ?? .action } ?? .action, person: clean(i.person),
+                     due: clean(i.due), dueDate: clean(i.due_date).flatMap { dayDate($0) == nil ? nil : $0 },
                      at: clean(i.at), quote: clean(i.quote))
         }
     }
@@ -122,15 +159,54 @@ func wispReminder(_ f: FollowUp, due: String, meeting: String, start: Date, note
     var lines = ["From the meeting \"\(meeting)\" on \(dayString(start))" + (f.at.map { " at \($0)" } ?? "") + "."]
     if let said = f.due { lines.append("Due as said: \(said)") }
     if let quote = f.quote { lines.append("“\(quote)”") }
-    var file = ""
-    if let notes, FileManager.default.fileExists(atPath: notes.path) {
-        let base = vault.standardizedFileURL.path + "/"
-        let path = notes.standardizedFileURL.path
-        if path.hasPrefix(base) { file = String(path.dropFirst(base.count)) }
-    }
     return WispReminder(id: "sr-" + f.id.uuidString.lowercased(), title: f.text, due: due, list: wispList,
-                        note: lines.joined(separator: "\n"), file: file)
+                        note: lines.joined(separator: "\n"), file: vaultPath(notes, vault: vault))
 }
+
+/// The vault-relative path of the meeting notes, for a link from Wisp. "" if they are not in the vault.
+func vaultPath(_ notes: URL?, vault: URL) -> String {
+    guard let notes, FileManager.default.fileExists(atPath: notes.path) else { return "" }
+    let base = vault.standardizedFileURL.path + "/"
+    let path = notes.standardizedFileURL.path
+    return path.hasPrefix(base) ? String(path.dropFirst(base.count)) : ""
+}
+
+// MARK: - People in Wisp: one note per person I have 1:1s with. See docs/decisions/0013-*.md.
+
+/// Wisp's folder with one note per person: People/<Name>.md.
+func wispPeopleDir(_ vault: URL) -> URL { vault.appendingPathComponent("People") }
+
+/// The people I have 1:1s with: the note names in People/, sorted. Claude gets them, so it spells
+/// them the same way, and the Follow-ups page offers them.
+func wispPeople(_ vault: URL) -> [String] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: wispPeopleDir(vault).path)) ?? []
+    return names.filter { $0.lowercased().hasSuffix(".md") && !$0.hasPrefix(".") }
+        .map { String($0.dropLast(3)) }
+        .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+}
+
+/// A confirmed 1:1 point or note, as Wisp merges it into People/<person>.md.
+struct WispOneOnOne: Codable, Equatable {
+    var id: String
+    var person: String
+    /// "oneonone" or "note"
+    var kind: String
+    var text: String
+    var meeting: String
+    /// The day of the meeting, "YYYY-MM-DD".
+    var date: String
+    /// The vault-relative path of the meeting notes, or "".
+    var file: String
+}
+
+func wispOneOnOne(_ f: FollowUp, person: String, meeting: String, start: Date, notes: URL?, vault: URL) -> WispOneOnOne {
+    WispOneOnOne(id: "sr-" + f.id.uuidString.lowercased(), person: person, kind: f.type == .action ? "oneonone" : f.type.rawValue,
+                 text: f.text, meeting: meeting, date: dayString(start), file: vaultPath(notes, vault: vault))
+}
+
+/// Wisp reads 1:1 points from this subfolder of its inbox. A subfolder, because a Wisp from before
+/// people notes reads every *.json at the top as reminders and deletes it.
+func wispPeopleInbox(_ vault: URL) -> URL { wispInbox(vault).appendingPathComponent("one-on-ones") }
 
 /// Wisp reads new reminders from this folder in its vault and merges them into its own list.
 func wispInbox(_ vault: URL) -> URL { vault.appendingPathComponent(".wisp-inbox") }
@@ -139,12 +215,21 @@ func wispInbox(_ vault: URL) -> URL { vault.appendingPathComponent(".wisp-inbox"
 /// renamed, so Wisp never reads half a file. Wisp merges it when it runs, or at its next start.
 func dropInWispInbox(_ reminders: [WispReminder], vault: URL) throws {
     struct Drop: Encodable { var reminders: [WispReminder] }
-    let dir = wispInbox(vault)
+    try drop(Drop(reminders: reminders), in: wispInbox(vault))
+}
+
+/// Hands 1:1 points and notes to Wisp, the same way: Wisp adds them to the people's notes.
+func dropInWispPeopleInbox(_ items: [WispOneOnOne], vault: URL) throws {
+    struct Drop: Encodable { var items: [WispOneOnOne] }
+    try drop(Drop(items: items), in: wispPeopleInbox(vault))
+}
+
+private func drop(_ value: some Encodable, in dir: URL) throws {
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let name = "sound-recorder-\(UUID().uuidString.lowercased())"
     let tmp = dir.appendingPathComponent(".\(name).part")
     let e = JSONEncoder()
     e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-    try e.encode(Drop(reminders: reminders)).write(to: tmp)
+    try e.encode(value).write(to: tmp)
     try FileManager.default.moveItem(at: tmp, to: dir.appendingPathComponent("\(name).json"))
 }

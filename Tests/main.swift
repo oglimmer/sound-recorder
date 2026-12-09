@@ -250,6 +250,33 @@ assert(inbox.count == 1 && inbox[0].hasSuffix(".json") && !inbox[0].hasPrefix(".
 struct DropCheck: Decodable { var reminders: [WispReminder] }
 let dropped = try! JSONDecoder().decode(DropCheck.self, from: Data(contentsOf: wispInbox(vault).appendingPathComponent(inbox[0])))
 assert(dropped.reminders == [rem])
+// Kinds and people: older output (no kind) is an action; an unknown kind too.
+assert(fu.allSatisfy { $0.type == .action && $0.person == nil }, "\(fu)")
+let kinds = parseFollowUps(#"{"followups":[{"kind":"oneonone","person":" Anna ","text":"Praise the launch","due":"","due_date":"","at":"3:10","quote":"great job"},{"kind":"takeaway","person":"","text":"Marco prefers written specs","due":"","due_date":"","at":"","quote":""},{"kind":"weird","person":"","text":"x","due":"","due_date":"","at":"","quote":""}]}"#)!
+assert(kinds.map(\.type) == [.oneonone, .note, .action] && kinds[0].person == "Anna" && kinds[1].person == nil, "\(kinds)")
+// A follow-up saved before kinds existed still decodes.
+let oldSaved = try! JSONDecoder().decode([FollowUp].self, from: Data(#"[{"id":"\#(UUID().uuidString)","text":"old"}]"#.utf8))
+assert(oldSaved[0].type == .action && oldSaved[0].person == nil)
+// The people in Wisp: People/*.md, sorted, no hidden files.
+assert(wispPeople(vault).isEmpty)
+try! FileManager.default.createDirectory(at: wispPeopleDir(vault), withIntermediateDirectories: true)
+for n in ["marco.md", "Anna.md", ".hidden.md", "notes.txt"] { try! "".write(to: wispPeopleDir(vault).appendingPathComponent(n), atomically: true, encoding: .utf8) }
+assert(wispPeople(vault) == ["Anna", "marco"], "\(wispPeople(vault))")
+let one = wispOneOnOne(kinds[0], person: "Anna", meeting: "Weekly", start: friday, notes: notesInVault, vault: vault)
+assert(one == WispOneOnOne(id: "sr-" + kinds[0].id.uuidString.lowercased(), person: "Anna", kind: "oneonone", text: "Praise the launch",
+                           meeting: "Weekly", date: "2026-12-11", file: "Meetings/2026-12-08 1000 Weekly/notes.md"), "\(one)")
+assert(wispOneOnOne(kinds[1], person: "Marco", meeting: "W", start: friday, notes: nil, vault: vault).kind == "note", "old takeaway is a note")
+// A follow-up saved with the old kind "takeaway" still decodes, as a note.
+assert(try! JSONDecoder().decode([FollowUp].self, from: Data(#"[{"id":"\#(UUID().uuidString)","text":"t","kind":"takeaway"}]"#.utf8))[0].type == .note)
+let noteKind = parseFollowUps(#"{"followups":[{"kind":"note","person":"Anna","text":"Vacation in January","due":"","due_date":"","at":"","quote":""}]}"#)!
+assert(noteKind[0].type == .note && wispOneOnOne(noteKind[0], person: "Anna", meeting: "W", start: friday, notes: nil, vault: vault).kind == "note")
+try! dropInWispPeopleInbox([one], vault: vault)
+let peopleDrops = try! FileManager.default.contentsOfDirectory(atPath: wispPeopleInbox(vault).path)
+assert(peopleDrops.count == 1 && peopleDrops[0].hasSuffix(".json") && !peopleDrops[0].hasPrefix("."), "\(peopleDrops)")
+struct PeopleDropCheck: Decodable { var items: [WispOneOnOne] }
+assert(try! JSONDecoder().decode(PeopleDropCheck.self, from: Data(contentsOf: wispPeopleInbox(vault).appendingPathComponent(peopleDrops[0]))).items == [one])
+// The reminder drop is still the only *.json at the top of the inbox (an old Wisp merges those as reminders).
+assert(try! FileManager.default.contentsOfDirectory(atPath: wispInbox(vault).path).filter { $0.hasSuffix(".json") } == inbox)
 var jobWithFollowUps = before[0]
 jobWithFollowUps.followUps = withState
 assert(try! JSONDecoder().decode([Job].self, from: JSONEncoder().encode([jobWithFollowUps]))[0].followUps == withState)

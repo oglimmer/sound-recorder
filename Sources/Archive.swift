@@ -223,8 +223,9 @@ func archiveGuide(_ dir: URL) -> String {
       It comes from speech recognition, so some words are misheard. Meetings can be in German or English.
     - `transcript.original.txt` (only sometimes): the transcript before a prompt changed it.
     - `followups.json` (only sometimes): follow-ups for me that Claude proposed and I have not
-      confirmed or dismissed yet (`text`, `due`, `dueDate`, `at`, `quote`). Not real tasks yet: the
-      ones I confirm leave this file and become reminders in my notes app (Wisp, list "todo").
+      confirmed or dismissed yet (`text`, `kind`, `person`, `due`, `dueDate`, `at`, `quote`). Not
+      real yet: the ones I confirm leave this file. An action becomes a reminder in my notes app
+      (Wisp, list "todo"); a 1:1 point (`oneonone`) or `note` goes to the person's note in Wisp.
 
     ## How to work with it
 

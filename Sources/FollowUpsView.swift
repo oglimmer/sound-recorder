@@ -69,8 +69,9 @@ struct FollowUpsButton: View {
 }
 
 /// The Follow-ups page: what Claude found for me in all recordings and meetings. I change the
-/// wording and the day, then Confirm: it becomes a reminder in Wisp and leaves this list.
-/// See docs/decisions/0011-*.md and 0012-*.md.
+/// wording, the kind, the person and the day, then Confirm: a to-do becomes a reminder in Wisp, a 1:1
+/// point or note goes to the person's note in Wisp, and it leaves this list.
+/// See docs/decisions/0011-*.md, 0012-*.md and 0013-*.md.
 struct FollowUpsView: View {
     @ObservedObject var r: Recorder
     @ObservedObject var a: ArchiveStore
@@ -79,12 +80,13 @@ struct FollowUpsView: View {
         let groups = followUpGroups(r, a)
         let count = groups.reduce(0) { $0 + $1.items.count }
         let vault = wispVault()
+        let people = vault.map(wispPeople) ?? []
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 Text("Follow-ups").font(.title2.weight(.semibold))
                 Group {
                     if let vault {
-                        Text("\(count) to confirm. Confirmed ones go to your Wisp reminders, list \"\(wispList)\", in \(tildePath(vault.path)).")
+                        Text("\(count) to confirm. A to-do goes to your Wisp reminders, list \"\(wispList)\". A 1:1 point or note goes to the person's note in \(tildePath(wispPeopleDir(vault).path)).")
                     } else {
                         Text("\(count) to confirm. Wisp is not set up on this Mac, so nothing can be confirmed. Open Wisp and pick its folder first.")
                     }
@@ -104,7 +106,7 @@ struct FollowUpsView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
-                        ForEach(groups) { g in group(g, vault: vault) }
+                        ForEach(groups) { g in group(g, vault: vault, people: people) }
                     }
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -119,7 +121,7 @@ struct FollowUpsView: View {
             Image(systemName: "checklist").font(.largeTitle).foregroundStyle(.secondary)
             Text("Nothing to confirm").font(.title3)
             Text(Pref.get(Pref.followUps)
-                 ? "After each transcript, Claude lists what you have to do. They show here, and what you confirm goes to Wisp."
+                 ? "After each transcript, Claude lists what you have to do, and notes and points for your next 1:1s. They show here, and what you confirm goes to Wisp."
                  : "Turn on \"Find my follow-ups with Claude\" in Settings > Pipeline, or click Find Follow-ups on a recording.")
                 .foregroundStyle(.secondary)
         }
@@ -127,7 +129,7 @@ struct FollowUpsView: View {
         .frame(maxWidth: 380)
     }
 
-    private func group(_ g: FollowUpGroup, vault: URL?) -> some View {
+    private func group(_ g: FollowUpGroup, vault: URL?, people: [String]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Button { r.selection = g.link } label: { Text(g.title).font(.headline) }
@@ -138,18 +140,20 @@ struct FollowUpsView: View {
                 Spacer()
                 if g.items.count > 1 {
                     Button("Confirm All") { confirm(g, g.items.map(\.id), vault: vault) }
-                        .disabled(g.locked || vault == nil)
-                        .help("Send all follow-ups of this meeting to Wisp, as they are now")
+                        .disabled(g.locked || vault == nil || g.items.contains { !ready($0) })
+                        .help(g.items.contains { !ready($0) }
+                              ? "Pick the person for each 1:1 point and note first"
+                              : "Send all follow-ups of this meeting to Wisp, as they are now")
                 }
             }
-            ForEach(g.items) { item in row(g, item, vault: vault) }
+            ForEach(g.items) { item in row(g, item, vault: vault, people: people) }
         }
     }
 
-    private func row(_ g: FollowUpGroup, _ item: FollowUp, vault: URL?) -> some View {
+    private func row(_ g: FollowUpGroup, _ item: FollowUp, vault: URL?, people: [String]) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Image(systemName: "sparkles").foregroundStyle(.secondary)
-                .help("Claude found this. Change the wording and the day if you like, then confirm it.")
+            Image(systemName: icon(item.type)).foregroundStyle(.secondary)
+                .help("Claude found this. Change the wording, the kind and the person if you like, then confirm it.")
             VStack(alignment: .leading, spacing: 3) {
                 TextField("Follow-up", text: Binding(get: { item.text }, set: { v in edit(g, item.id) { $0.text = v } }),
                           axis: .vertical)
@@ -160,21 +164,78 @@ struct FollowUpsView: View {
                 }
             }
             Spacer(minLength: 8)
-            DatePicker("Due", selection: Binding(get: { dueDay(item) }, set: { d in edit(g, item.id) { $0.dueDate = dayString(d) } }),
-                       displayedComponents: .date)
-                .labelsHidden()
-                .datePickerStyle(.field)
-                .fixedSize()
-                .help(item.dueDate == nil ? "No due date was said: the next work day. Change it if you like." : "The due day in Wisp")
+            Picker("Kind", selection: Binding(get: { item.type }, set: { k in edit(g, item.id) { $0.kind = k } })) {
+                ForEach(FollowUpKind.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help("To-do: a Wisp reminder. Next 1:1: a point for your next 1:1 with the person. 1:1 Note: a note about the person, under the meeting's date.")
+            if item.type == .action {
+                DatePicker("Due", selection: Binding(get: { dueDay(item) }, set: { d in edit(g, item.id) { $0.dueDate = dayString(d) } }),
+                           displayedComponents: .date)
+                    .labelsHidden()
+                    .datePickerStyle(.field)
+                    .fixedSize()
+                    .help(item.dueDate == nil ? "No due date was said: the next work day. Change it if you like." : "The due day in Wisp")
+            } else {
+                personField(g, item, people: people)
+            }
             Button("Confirm") { confirm(g, [item.id], vault: vault) }
-                .disabled(vault == nil)
-                .help("Add it to your Wisp reminders, and take it off this list")
+                .disabled(vault == nil || !ready(item))
+                .help(ready(item) ? destination(item) : "Pick the person first")
             Button { remove(g, [item.id]) } label: { Image(systemName: "xmark") }
                 .buttonStyle(.borderless)
                 .help("Not a follow-up for me: delete it")
                 .accessibilityLabel("Dismiss")
         }
         .disabled(g.locked)
+    }
+
+    /// The person a 1:1 point or note goes to: typed, or picked from the notes in People/.
+    /// A new name gets a new note in Wisp.
+    private func personField(_ g: FollowUpGroup, _ item: FollowUp, people: [String]) -> some View {
+        let name = Binding(get: { item.person ?? "" }, set: { v in edit(g, item.id) { $0.person = v } })
+        let known = person(item).map { p in people.contains { $0.caseInsensitiveCompare(p) == .orderedSame } } ?? true
+        return HStack(spacing: 2) {
+            TextField("Person", text: name)
+                .frame(width: 120)
+                .help(known ? "Who this is about: their note in Wisp's People folder"
+                            : "Not in Wisp's People folder yet: confirming makes a new note for this name")
+            if !people.isEmpty {
+                Menu {
+                    ForEach(people, id: \.self) { p in Button(p) { name.wrappedValue = p } }
+                } label: { Image(systemName: "person.crop.circle") }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("Pick a person from Wisp's People folder")
+            }
+            if !known { Image(systemName: "plus.circle").foregroundStyle(.secondary).help("A new person in Wisp") }
+        }
+    }
+
+    private func icon(_ k: FollowUpKind) -> String {
+        switch k {
+        case .action: "checkmark.circle"
+        case .oneonone: "person.2"
+        case .note: "note.text"
+        }
+    }
+
+    /// The person, trimmed. nil = none.
+    private func person(_ f: FollowUp) -> String? {
+        let p = (f.person ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return p.isEmpty ? nil : p
+    }
+
+    /// Can be confirmed: a to-do always, the others once they have a person.
+    private func ready(_ f: FollowUp) -> Bool { f.type == .action || person(f) != nil }
+
+    private func destination(_ f: FollowUp) -> String {
+        switch f.type {
+        case .action: "Add it to your Wisp reminders, and take it off this list"
+        case .oneonone: "Add it to \(person(f) ?? "")'s note in Wisp, under Next 1:1, and take it off this list"
+        case .note: "Add it to \(person(f) ?? "")'s note in Wisp, under Notes with the meeting's date, and take it off this list"
+        }
     }
 
     /// The day the reminder gets: Claude's or mine, else the next work day.
@@ -188,21 +249,32 @@ struct FollowUpsView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    /// Sends the follow-ups to Wisp, then takes them off the list. If Wisp cannot get them, they stay.
+    /// Sends the follow-ups to Wisp, then takes them off the list: to-dos to the reminders, 1:1 points
+    /// and notes to the people's notes. What Wisp cannot get stays.
     private func confirm(_ g: FollowUpGroup, _ ids: [UUID], vault: URL?) {
         guard let vault else { return }
-        let picked = g.items.filter { ids.contains($0.id) }
-        let reminders = picked.map {
-            wispReminder($0, due: dayString(dueDay($0)), meeting: g.title, start: g.start, notes: g.notes, vault: vault)
+        let picked = g.items.filter { ids.contains($0.id) && ready($0) }
+        let actions = picked.filter { $0.type == .action }
+        let notes = picked.filter { $0.type != .action }
+        var sent: [FollowUp] = [], problems: [String] = []
+        if !actions.isEmpty {
+            let reminders = actions.map {
+                wispReminder($0, due: dayString(dueDay($0)), meeting: g.title, start: g.start, notes: g.notes, vault: vault)
+            }
+            do { try dropInWispInbox(reminders, vault: vault); sent += actions } catch { problems.append(error.localizedDescription) }
         }
-        do {
-            try dropInWispInbox(reminders, vault: vault)
-            a.followUpProblem = nil
-            r.addLog("[\(g.title)] To Wisp: " + picked.map(\.text).joined(separator: "; ") + "\n")
-            remove(g, ids)
-        } catch {
-            a.followUpProblem = "Could not hand the follow-ups to Wisp: \(error.localizedDescription)"
+        if !notes.isEmpty {
+            let items = notes.map {
+                wispOneOnOne($0, person: person($0) ?? "", meeting: g.title, start: g.start, notes: g.notes, vault: vault)
+            }
+            do { try dropInWispPeopleInbox(items, vault: vault); sent += notes } catch { problems.append(error.localizedDescription) }
         }
+        a.followUpProblem = problems.isEmpty ? nil : "Could not hand the follow-ups to Wisp: " + problems.joined(separator: "; ")
+        guard !sent.isEmpty else { return }
+        r.addLog("[\(g.title)] To Wisp: " + sent.map { f in
+            f.type == .action ? f.text : "\(f.type.label) with \(person(f) ?? ""): \(f.text)"
+        }.joined(separator: "; ") + "\n")
+        remove(g, sent.map(\.id))
     }
 
     private func remove(_ g: FollowUpGroup, _ ids: [UUID]) {

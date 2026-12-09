@@ -61,6 +61,7 @@ struct HelpView: View {
                 step("checklist", "8. Follow-ups") {
                     para("Turn on \"Find my follow-ups with Claude\" in Settings > Pipeline, or click Find Follow-ups on a recording. Claude lists what you have to do after the meeting: tasks you took or got, things you promised, and things others promised you.")
                     para("Nothing counts until you confirm it. Open Follow-ups in the sidebar (⌘3). Change the wording and the due day if you like, then click Confirm: it becomes a reminder in Wisp (list \"todo\") and leaves this list. ✕ deletes it. Follow-ups you have not confirmed yet go to the archive with the meeting.")
+                    para("Claude also finds points for your next 1:1 with someone, and notes about a person. Change the kind and the person if you like. Confirm adds them to that person's note in Wisp's People folder: 1:1 points under \"Next 1:1\", notes under \"Notes\" with the date of the meeting. Wisp's 1:1s view lists the people.")
                     para("Settings > Archive > Move the Archive into Wisp puts the meetings into Wisp's folder, so Wisp shows them as notes and each reminder links to its meeting notes.")
                 }
 

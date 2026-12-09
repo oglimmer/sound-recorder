@@ -95,10 +95,21 @@ follow-up becomes a reminder in [Wisp](https://github.com/oglimmer/wisp) (list `
 the meeting notes when the archive is in Wisp's vault) and leaves Sound Recorder. ✕ deletes it.
 Follow-ups not confirmed yet move to the archive with the meeting, as `followups.json`.
 
+Claude also finds two more kinds, about one person each: a **Next 1:1** point (something to
+bring up in your next 1:1 with them) and a **1:1 Note** (a note about them, mostly from a 1:1
+meeting). It gets the
+names of your notes in Wisp's `People/` folder, so it spells the people the same way. On the
+Follow-ups page you can change the kind and pick or type the person. Confirm sends it to that person's
+note in Wisp, `People/<Name>.md` (a new name makes a new note): under `## Next 1:1`, or under
+`## Notes` below a `### <date> — <meeting>` heading. Wisp's
+**1:1s** view in the sidebar lists the people and their open points. Why:
+`docs/decisions/0013-*.md`.
+
 ### Wisp
 
-Sound Recorder hands reminders to Wisp by writing a file into `<vault>/.wisp-inbox/`; Wisp merges
-it into its reminders when it runs, or at its next start. It finds the vault in Wisp's
+Sound Recorder hands reminders to Wisp by writing a file into `<vault>/.wisp-inbox/` (1:1 points
+and notes into `<vault>/.wisp-inbox/one-on-ones/`); Wisp merges it into its reminders (or the
+people's notes) when it runs, or at its next start. It finds the vault in Wisp's
 `config.json`. **Settings > Archive > Move the Archive into Wisp** moves all meetings to
 `<vault>/Meetings` and archives there from now on, so Wisp shows them as notes. If the vault is a
 git repository, the transcripts get committed with it unless `Meetings/` is in its `.gitignore`.

@@ -1,5 +1,5 @@
 ---
-status: accepted, amended by 0012 (confirmed follow-ups go to Wisp)
+status: accepted, amended by 0012 (confirmed follow-ups go to Wisp) and 0013 (1:1 points and notes)
 date: 2026-12-08
 decision-makers: Oliver Zimpasser
 ---
